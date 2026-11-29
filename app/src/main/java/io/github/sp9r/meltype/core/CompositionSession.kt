@@ -118,6 +118,8 @@ class CompositionSession(
     private var kanaRevert = false
     private var explicitEditing = false
     private var converting = false
+    /** The clause focus was moved (arrows / focus buttons) since conversion started or last committed. */
+    private var focusMoved = false
 
     /** True when the caret sits inside the composition, so new input is inserted there. */
     val isCaretInside: Boolean get() = caretRaw != null
@@ -368,6 +370,7 @@ class CompositionSession(
         if (buffer.isEmpty()) return cachedSnapshot
         leaveEditing()
         converting = true
+        focusMoved = false
         focusedClauseIdx = 0
         return recompute(surroundingContext, keepFocus = true)
     }
@@ -378,7 +381,7 @@ class CompositionSession(
      */
     private fun focusedClauseEndRaw(): Int? {
         val clauses = cachedSnapshot.clauses
-        if (clauses.isEmpty() || focusedClauseIdx >= clauses.lastIndex) return null
+        if (!focusMoved || clauses.isEmpty() || focusedClauseIdx >= clauses.lastIndex) return null
         val clause = clauses[focusedClauseIdx]
         val raw = buffer.toString()
         val seg = scoreEngine.segment(raw, overrides).getOrNull(clause.segmentIndex) ?: return null
@@ -594,6 +597,7 @@ class CompositionSession(
     }
 
     fun clearAll(): CompositionSnapshot {
+        focusMoved = false
         buffer.setLength(0)
         bufferSpatialHints.clear()
         overrides.clear()
@@ -1004,6 +1008,7 @@ class CompositionSession(
         if (count <= 0) return cachedSnapshot
         leaveEditing()
         converting = true
+        focusMoved = true
         focusedClauseIdx = (focusedClauseIdx + delta).coerceIn(0, count - 1)
         return recompute(null, keepFocus = true)
     }
@@ -1015,6 +1020,7 @@ class CompositionSession(
      */
     fun stepThroughComposition(delta: Int, surroundingContext: String? = null): CompositionSnapshot {
         if (delta == 0 || cachedSnapshot.clauses.isEmpty()) return cachedSnapshot
+        focusMoved = true
         val before = cachedSnapshot
         val focusBefore = focusedClauseIdx
         val resized = resizeFocusedClause(delta, surroundingContext)
@@ -1029,6 +1035,7 @@ class CompositionSession(
         if (index in 0 until count) {
             leaveEditing()
             converting = true
+            focusMoved = true
             focusedClauseIdx = index
         }
         return recompute(null, keepFocus = true)
@@ -1118,6 +1125,7 @@ class CompositionSession(
      * Commits clauses [0..focusedClauseIndex] cleanly and leaves remaining clauses in composition.
      */
     fun commitFocusedPrefix(surroundingContext: String? = null): String {
+        focusMoved = false
         val snap = cachedSnapshot
         val clauses = snap.clauses
         if (clauses.isEmpty()) return ""

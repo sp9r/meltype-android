@@ -716,6 +716,15 @@ class MeltypeEngineTest {
         assertTrue(s.snapshot.clauses.size > 1)
         s.startConversion()
         assertEquals(0, s.snapshot.focusedClauseIndex)
+        // Right after Space (focus never moved) Backspace still cancels the whole conversion.
+        val s0 = CompositionSession(dictionaries, scoreEngine, converter)
+        for (ch in "kyouhagoogledekensaku") s0.appendChar(ch)
+        s0.startConversion()
+        val r0 = s0.backspace()
+        assertEquals("kyouhagoogledekensaku", r0.rawInput)
+        assertTrue(r0.isKanaView)
+        // After moving the focus to a non-last clause, Backspace deletes there.
+        s.focusClause(0)
         val rawBefore = s.snapshot.rawInput
         val snap = s.backspace()
         // Cursor is not at the end: one unit disappears, the conversion is not reverted to reading.
@@ -749,7 +758,6 @@ class MeltypeEngineTest {
         assertTrue(s.snapshot.isConverting)
         assertEquals(0, s.snapshot.focusedClauseIndex)
         // Backspace with the caret at the very end (last clause focused) returns the rest to unconverted kana.
-        s.focusClause(s.snapshot.clauses.lastIndex)
         val rawBefore = s.snapshot.rawInput
         val reverted = s.backspace()
         assertEquals(rawBefore, reverted.rawInput)
