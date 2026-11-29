@@ -709,6 +709,30 @@ class MeltypeEngineTest {
     }
 
     @Test
+    fun backspaceMidConversionDeletesOneUnitAndKeepsConversion() {
+        val converter = AndroidMozcConverter(dictionaries)
+        val s = CompositionSession(dictionaries, scoreEngine, converter)
+        for (ch in "kyouhagoogledekensaku") s.appendChar(ch)
+        assertTrue(s.snapshot.clauses.size > 1)
+        s.startConversion()
+        assertEquals(0, s.snapshot.focusedClauseIndex)
+        val rawBefore = s.snapshot.rawInput
+        val snap = s.backspace()
+        // Cursor is not at the end: one unit disappears, the conversion is not reverted to reading.
+        assertEquals("kyou" + rawBefore.removePrefix("kyouha"), snap.rawInput)
+        assertFalse(snap.isKanaView)
+        // Focus on the last clause: Backspace reverts to the reading as before.
+        val s2 = CompositionSession(dictionaries, scoreEngine, converter)
+        for (ch in "kyouhagoogledekensaku") s2.appendChar(ch)
+        s2.startConversion()
+        s2.focusClause(s2.snapshot.clauses.lastIndex)
+        val raw2 = s2.snapshot.rawInput
+        val reverted = s2.backspace()
+        assertEquals(raw2, reverted.rawInput)
+        assertTrue(reverted.isKanaView)
+    }
+
+    @Test
     fun conversionCommitsClauseByClauseAndBackspaceRevertsToKana() {
         val converter = AndroidMozcConverter(dictionaries)
         val s = CompositionSession(dictionaries, scoreEngine, converter)
@@ -724,7 +748,8 @@ class MeltypeEngineTest {
         assertEquals(first, committed)
         assertTrue(s.snapshot.isConverting)
         assertEquals(0, s.snapshot.focusedClauseIndex)
-        // Backspace in conversion returns the rest to unconverted kana instead of deleting.
+        // Backspace with the caret at the very end (last clause focused) returns the rest to unconverted kana.
+        s.focusClause(s.snapshot.clauses.lastIndex)
         val rawBefore = s.snapshot.rawInput
         val reverted = s.backspace()
         assertEquals(rawBefore, reverted.rawInput)
@@ -1388,6 +1413,48 @@ class MeltypeEngineTest {
         val backToJa = toggleSess.toggleFocusedSegmentLanguage()
         assertEquals("まだ", backToJa.previewText)
         assertFalse(backToJa.clauses.first().isEnglish)
+    }
+
+    @Test
+    fun prefixPredictionShowsReadingContinuationsAndCanBeSwitchedOff() {
+        val converter = object : KanjiConverter {
+            override val engineName: String = "FakeMozc"
+            override fun convertClauses(hiragana: String, context: String?): List<ConversionClause>? =
+                listOf(ConversionClause(hiragana, hiragana))
+            override fun candidates(reading: String): List<String> = listOf(reading)
+            override fun learn(context: String?, clauses: List<ConversionClause>): Boolean = false
+            override fun suggest(hiragana: String, context: String?, limit: Int): List<String> =
+                if (hiragana == "ありが") listOf("ありがとう", "ありがとうございます") else emptyList()
+        }
+        val on = CompositionSession(dictionaries, scoreEngine, converter)
+        for (ch in "ariga") on.appendChar(ch)
+        val shown = on.snapshot.candidates.filter { it.subtitle == "予測" }.map { it.text }
+        assertTrue("prediction missing: $shown", "ありがとう" in shown && "ありがとうございます" in shown)
+
+        var enabled = false
+        val off = CompositionSession(dictionaries, scoreEngine, converter, predictionEnabled = { enabled })
+        for (ch in "ariga") off.appendChar(ch)
+        assertTrue(off.snapshot.candidates.none { it.subtitle == "予測" })
+        enabled = true
+        off.appendChar('t')
+        off.backspace()
+        assertTrue(off.snapshot.candidates.any { it.subtitle == "予測" })
+    }
+
+    @Test
+    fun nextWordPredictorLearnsFollowersAndRanksByCount() {
+        var list = emptyList<io.github.sp9r.meltype.core.LearnedBigram>()
+        val np = io.github.sp9r.meltype.core.NextWordPredictor
+        list = np.record(list, "ありがとう", "ございます", 1)
+        assertTrue("one occurrence is not enough", np.predict(list, "ありがとう").isEmpty())
+        list = np.record(list, "ありがとう", "ございます", 2)
+        list = np.record(list, "ありがとう", "ございました", 3)
+        list = np.record(list, "ありがとう", "ございました", 4)
+        list = np.record(list, "ありがとう", "ございました", 5)
+        assertEquals(listOf("ございました", "ございます"), np.predict(list, "ありがとう"))
+        assertTrue(np.predict(list, "おはよう").isEmpty())
+        assertEquals(list, np.record(list, "", "あ", 6))
+        assertEquals(list, np.record(list, "。", "。", 6))
     }
 
     @Test

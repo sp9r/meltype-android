@@ -64,6 +64,7 @@ import io.github.sp9r.meltype.core.ImeHeightSpec
 import io.github.sp9r.meltype.core.MeltypeDictionaries
 import io.github.sp9r.meltype.core.RomajiDetector
 import io.github.sp9r.meltype.core.MozcRuntime
+import io.github.sp9r.meltype.core.NextWordPredictor
 import io.github.sp9r.meltype.core.PhraseSuggester
 import io.github.sp9r.meltype.core.ScoreEngine
 import io.github.sp9r.meltype.glide.GlideCandidate
@@ -175,6 +176,8 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
     private val emojiGlyphPaint = Paint().apply { textSize = 24f }
     private val hasGlyphCache = HashMap<String, Boolean>(2200)
     private var lastUndoRawInput: String? = null
+    /** The text committed last in this field; next-word chips in the idle bar follow it. */
+    private var predictPrevText: String? = null
     private var lastUndoCommittedText: String? = null
     private var lastUndoDeletedText: String? = null
     private var lastDark: Boolean = false
@@ -203,6 +206,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             scoreEngine = scoreEngine,
             converter = converter,
             typoCorrectionEnabled = { settings.typoCorrectionEnabled },
+            predictionEnabled = { settings.predictionEnabled && !isPasswordField },
             phraseProvider = { raw, reading, preview ->
                 if (!settings.phraseSuggestEnabled || isPasswordField) emptyList()
                 else PhraseSuggester.suggest(
@@ -1291,10 +1295,29 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             lastUndoRawInput = rawInput
             lastUndoCommittedText = committedText
             lastUndoDeletedText = null
+            learnNextWord(committedText)
         }
     }
 
+    /** Records prev -> [committed] for next-word prediction and remembers [committed] as the new previous word. */
+    private fun learnNextWord(committed: String) {
+        if (!::settings.isInitialized || !settings.predictionEnabled || isPasswordField || isIncognitoField) {
+            predictPrevText = null
+            return
+        }
+        val prev = predictPrevText
+        if (prev != null && settings.learningEnabled) settings.recordBigram(prev, committed)
+        predictPrevText = committed
+    }
+
+    private fun commitNextWord(text: String) {
+        currentInputConnection?.commitText(text, 1)
+        learnNextWord(text)
+        renderSnapshot(session.snapshot)
+    }
+
     private fun clearUndoCommit() {
+        predictPrevText = null
         lastUndoRawInput = null
         lastUndoCommittedText = null
         lastUndoDeletedText = null
@@ -2699,6 +2722,33 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
         val subCol = if (dark) Color.parseColor("#9BA1A8") else Color.parseColor("#737A84")
 
         if (!snap.isComposing && snap.candidates.isEmpty()) {
+            // Next-word prediction: what usually followed the text committed last (same fixed 33dp row).
+            val prevWord = predictPrevText
+            if (prevWord != null && settings.predictionEnabled && !isPasswordField) {
+                for (word in NextWordPredictor.predict(settings.getLearnedBigrams(), prevWord)) {
+                    val btn = TextView(this).apply {
+                        text = word
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                        setTextColor(textCol)
+                        setPadding(dp(10), dp(4), dp(10), dp(4))
+                        background = GradientDrawable().apply {
+                            setColor(chipAltBg)
+                            cornerRadius = dp(5).toFloat()
+                            setStroke(dp(1), accent)
+                        }
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            dp(33)
+                        ).apply { marginEnd = dp(4) }
+                        contentDescription = "次の語の予測: " + word
+                        setOnClickListener { commitNextWord(word) }
+                    }
+                    candidateRow.addView(btn)
+                }
+            }
+
             // Paired brackets with selection wrap & auto cursor inside
             val bracketPairs = listOf(
                 "「」" to ("「" to "」"),

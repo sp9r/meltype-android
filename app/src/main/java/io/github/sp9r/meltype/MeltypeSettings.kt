@@ -6,7 +6,9 @@ import io.github.sp9r.meltype.core.ClipboardHistory
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import io.github.sp9r.meltype.core.LearnedBigram
 import io.github.sp9r.meltype.core.LearnedPhrase
+import io.github.sp9r.meltype.core.NextWordPredictor
 import io.github.sp9r.meltype.core.PhraseSuggester
 import io.github.sp9r.meltype.core.UserPhrase
 
@@ -153,6 +155,11 @@ class MeltypeSettings(context: Context) {
     var phraseSuggestEnabled: Boolean
         get() = prefs.getBoolean(KEY_PHRASE_SUGGEST, true)
         set(value) = prefs.edit().putBoolean(KEY_PHRASE_SUGGEST, value).apply()
+
+    /** Predictive conversion: input-so-far completions (Mozc) and next-word chips after a commit. */
+    var predictionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PREDICTION, true)
+        set(value) = prefs.edit().putBoolean(KEY_PREDICTION, value).apply()
 
     /** Local usage log (commits, candidate picks, language switches) to find what to improve. */
     var usageLoggingEnabled: Boolean
@@ -370,10 +377,39 @@ class MeltypeSettings(context: Context) {
         prefs.edit().putString(KEY_LEARNED_PHRASES, arr.toString()).apply()
     }
 
+    /** Next-word history (what followed what); stored on this device only. */
+    fun getLearnedBigrams(): List<LearnedBigram> {
+        val raw = prefs.getString(KEY_LEARNED_BIGRAMS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val prev = o.optString("p")
+                    val next = o.optString("n")
+                    if (prev.isNotEmpty() && next.isNotEmpty()) add(LearnedBigram(prev, next, o.optInt("c", 1), o.optLong("t", 0L)))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun recordBigram(prev: String, next: String) {
+        val cur = getLearnedBigrams()
+        val updated = NextWordPredictor.record(cur, prev, next, System.currentTimeMillis())
+        if (updated === cur) return
+        val arr = JSONArray()
+        for (b in updated) arr.put(JSONObject().apply { put("p", b.prev); put("n", b.next); put("c", b.count); put("t", b.lastUsed) })
+        prefs.edit().putString(KEY_LEARNED_BIGRAMS, arr.toString()).apply()
+    }
+
+    fun clearLearnedBigrams() = prefs.edit().remove(KEY_LEARNED_BIGRAMS).apply()
+
     fun clearLearnedPhrases() = prefs.edit().remove(KEY_LEARNED_PHRASES).apply()
 
     companion object {
         private const val KEY_ARROW_CARET = "arrow_keys_move_caret"
+        private const val KEY_PREDICTION = "prediction_enabled"
+        private const val KEY_LEARNED_BIGRAMS = "learned_bigrams"
         private const val KEY_PHRASE_SUGGEST = "phrase_suggest_enabled"
         private const val KEY_USER_PHRASES = "user_phrases"
         private const val KEY_LEARNED_PHRASES = "learned_phrases"

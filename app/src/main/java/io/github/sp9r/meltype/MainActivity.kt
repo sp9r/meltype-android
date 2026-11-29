@@ -1224,6 +1224,10 @@ class MainActivity : AppCompatActivity() {
             settings.arrowKeysMoveCaret = it
         }
         switchCard.addView(hairline())
+        addSwitchRow(switchCard, "予測変換", "入力途中の読みの続きを含む候補と、確定後に続きやすい語の候補（よく続く語は端末内で学習）を出す", settings.predictionEnabled) {
+            settings.predictionEnabled = it
+        }
+        switchCard.addView(hairline())
         addSwitchRow(switchCard, "入力途中の定型文・よく使う語句の候補", "先頭の数文字で定型文と、よく確定した語句を候補に出す（学習は端末内のみ）", settings.phraseSuggestEnabled) {
             settings.phraseSuggestEnabled = it
         }
@@ -1395,6 +1399,7 @@ class MainActivity : AppCompatActivity() {
         phraseCard.addView(hairline())
         phraseCard.addView(makeCompactChip("よく使う語句の学習履歴を消去", filled = false) {
             settings.clearLearnedPhrases()
+            settings.clearLearnedBigrams()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply {
                 setMargins(dp(12), dp(8), dp(12), dp(10))

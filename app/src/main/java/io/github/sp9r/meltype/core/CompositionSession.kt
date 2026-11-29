@@ -73,6 +73,8 @@ class CompositionSession(
     private val scoreEngine: ScoreEngine,
     private val converter: KanjiConverter,
     private val typoCorrectionEnabled: () -> Boolean = { true },
+    /** Predictive completions (Mozc suggestions for the reading typed so far); can be switched off in settings. */
+    private val predictionEnabled: () -> Boolean = { true },
     /** Prefix completions for (raw input, kana reading); empty by default. */
     private val phraseProvider: (raw: String, reading: String, preview: String) -> List<PhraseSuggestion> = { _, _, _ -> emptyList() },
     /** Called with (reading, committed text) when a whole composition is committed; used for phrase learning. */
@@ -370,6 +372,33 @@ class CompositionSession(
         return recompute(surroundingContext, keepFocus = true)
     }
 
+    /**
+     * Raw buffer index at the end of the focused clause while converting, or null when that clause
+     * is the last one (the caret is at the end of the composition).
+     */
+    private fun focusedClauseEndRaw(): Int? {
+        val clauses = cachedSnapshot.clauses
+        if (clauses.isEmpty() || focusedClauseIdx >= clauses.lastIndex) return null
+        val clause = clauses[focusedClauseIdx]
+        val raw = buffer.toString()
+        val seg = scoreEngine.segment(raw, overrides).getOrNull(clause.segmentIndex) ?: return null
+        val end = if (seg.kind != SegmentKind.JAPANESE) {
+            seg.endIndex
+        } else {
+            val target = clause.readingOffset + clause.reading.length
+            var kana = 0
+            var e = seg.startIndex
+            for (u in editUnits()) {
+                if (u.rawStart < seg.startIndex || u.rawEnd > seg.endIndex) continue
+                if (kana >= target) break
+                kana += u.text.length
+                e = u.rawEnd
+            }
+            e
+        }
+        return if (end <= 0 || end >= buffer.length) null else end
+    }
+
     /** Backspace during conversion: drops the chosen conversions and shows the composition as kana. */
     private fun revertToKana() {
         converting = false
@@ -520,8 +549,17 @@ class CompositionSession(
     fun backspace(surroundingContext: String? = null): CompositionSnapshot {
         if (buffer.isEmpty()) return cachedSnapshot
         if (converting) {
-            revertToKana()
-            return recompute(surroundingContext)
+            // The conversion caret sits at the end of the focused clause. Only when that is the very
+            // end of the composition does Backspace return to the unconverted reading; elsewhere it
+            // deletes the one unit before the caret and the conversion stays.
+            val midCaret = focusedClauseEndRaw()
+            if (midCaret == null) {
+                revertToKana()
+                return recompute(surroundingContext)
+            }
+            converting = false
+            explicitEditing = false
+            caretRaw = midCaret
         }
         val caret = caretRaw
         if (caret != null || kanaRevert || explicitEditing) {
@@ -1676,7 +1714,7 @@ class CompositionSession(
         }
 
         // Mozc native predictive suggestions in the latter half of the candidate bar while typing Japanese
-        if (!converting && !kanaRevert && caretRaw == null && raw.isNotEmpty() &&
+        if (predictionEnabled() && !converting && !kanaRevert && caretRaw == null && raw.isNotEmpty() &&
             segments.size == 1 && segments[0].kind == SegmentKind.JAPANESE
         ) {
             val fullReading = displayClauses.joinToString("") { it.reading }
