@@ -1730,7 +1730,7 @@ class CompositionSession(
                 val previewNow = displayClauses.joinToString("") { it.text }
                 val mozcSuggests = converter.suggest(fullReading, surroundingContext, limit = 6)
                 // Predictions go right after the top conversions so they are visible without scrolling the bar.
-                var predInsert = minOf(2, barCandidates.size)
+                var predInsert = maxOf(minOf(2, barCandidates.size), barCandidates.indexOfLast { it.kind == CandidateKind.PHRASE } + 1)
                 var predShown = 0
                 for (s in mozcSuggests) {
                     if (predShown >= 3) break

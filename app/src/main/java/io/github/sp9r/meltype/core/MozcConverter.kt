@@ -226,10 +226,27 @@ class AndroidMozcConverter(
         return words
     }
 
+    private val COMMON_COMPLETIONS: List<Pair<String, String>> = listOf(
+        "ありがとう" to "ありがとう", "ありがとうございます" to "ありがとうございます",
+        "ありがとうございました" to "ありがとうございました",
+        "よろしく" to "よろしく", "よろしくおねがいします" to "よろしくお願いします",
+        "おつかれさま" to "お疲れ様", "おつかれさまです" to "お疲れ様です",
+        "おはよう" to "おはよう", "おはようございます" to "おはようございます",
+        "こんにちは" to "こんにちは", "こんばんは" to "こんばんは",
+        "おやすみなさい" to "おやすみなさい", "すみません" to "すみません",
+        "わかりました" to "わかりました", "かしこまりました" to "かしこまりました",
+        "おねがいします" to "お願いします", "しつれいします" to "失礼します",
+        "おせわになっております" to "お世話になっております", "ごめんなさい" to "ごめんなさい",
+        "だいじょうぶです" to "大丈夫です", "いまどこ" to "今どこ", "あしたよろしく" to "明日よろしく"
+    )
+
     private fun fallbackSuggest(hiragana: String, limit: Int): List<String> {
         val dict = dictionaries ?: return emptyList()
         if (hiragana.length < 2) return emptyList()
         val out = LinkedHashSet<String>()
+        for ((r, surface) in COMMON_COMPLETIONS) {
+            if (r.startsWith(hiragana) && r.length > hiragana.length) out.add(surface)
+        }
         for ((r, surface) in dict.readingToPhrases) {
             if (r.startsWith(hiragana) && r.length > hiragana.length) {
                 out.add(surface)
