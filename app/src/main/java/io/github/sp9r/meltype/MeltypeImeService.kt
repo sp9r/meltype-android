@@ -613,7 +613,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             ) return true
         }
         val label = ((info.hintText ?: "").toString() + " " + (info.fieldName ?: "") + " " + (info.label ?: "")).lowercase()
-        return Regex("user|mail|login|account|\bid\b|ユーザー|メール|アカウント|ログイン").containsMatchIn(label)
+        return Regex("user|mail|login|account|\\bid\\b|ユーザー|メール|アカウント|ログイン").containsMatchIn(label)
     }
 
     private fun isIncognito(info: EditorInfo?): Boolean =
