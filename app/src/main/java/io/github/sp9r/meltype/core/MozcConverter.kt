@@ -200,7 +200,7 @@ class AndroidMozcConverter(
                     Proto.blob(11, Proto.string(1, hiragana))
                 )
                 val output = call(5, Proto.concat(Proto.blob(4, update), surrounding))
-                val suggestions = extractCandidateWords(output)
+                val suggestions = (extractCandidateWords(output) + fallbackSuggest(hiragana, limit))
                     .filter { it.isNotEmpty() && it != hiragana }
                     .distinct()
                 if (cachedSuggests.size >= 48) cachedSuggests.clear()

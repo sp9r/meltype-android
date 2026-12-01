@@ -1636,6 +1636,17 @@ class MainActivity : AppCompatActivity() {
             check("LiveConvert($input)", ok, out)
         }
 
+        for (rd in listOf("ありが", "よろし", "おつか", "おはよ", "こんに")) {
+            val sg = converter.suggest(rd, null, 6)
+            check("Suggest($rd)", sg.isNotEmpty(), sg.joinToString("|"))
+        }
+        for (typed in listOf("ariga", "arigato", "yoroshi", "ohayo")) {
+            val s = CompositionSession(dicts, engine, converter)
+            for (ch in typed) s.appendChar(ch)
+            val cs = s.snapshot.candidates
+            check("SessionPredict($typed)", cs.any { it.subtitle == "予測" }, cs.joinToString("|") { it.text + "/" + it.kind })
+        }
+
         val glideWords = listOf(
             "google" to "google",
             "meeting" to "meeting",
