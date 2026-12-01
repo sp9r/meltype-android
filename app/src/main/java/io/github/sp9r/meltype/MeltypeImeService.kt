@@ -1628,6 +1628,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
                 val kind = if (snapBefore.hasGlideUndo) "glide_undo" else "char_bs"
                 evalLogger.logBackspace(settings.activePromptId, kind, snapBefore.previewText, snap.previewText)
             }
+            if (!snap.isComposing) discardComposingText()
             renderSnapshot(snap)
         } else {
             clearUndoCommit()
@@ -1658,12 +1659,20 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
                     evalLogger.logBackspace(settings.activePromptId, "clear_all", rawBefore, "")
                 }
             }
+            discardComposingText()
             renderSnapshot(snap)
             currentInputConnection?.finishComposingText()
         } else {
             clearUndoCommit()
             sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         }
+    }
+
+    /** Removes the text currently shown as composing; finishComposingText alone would commit the last character. */
+    private fun discardComposingText() {
+        val ic = currentInputConnection ?: return
+        ic.setComposingText("", 1)
+        ic.finishComposingText()
     }
 
     override fun onBackspaceSwipeWord() {
