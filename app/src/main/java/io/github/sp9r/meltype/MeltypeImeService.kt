@@ -598,6 +598,23 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
 
     private var isPasswordField: Boolean = false
     private var isIncognitoField: Boolean = false
+    private var isLoginLikeField: Boolean = false
+
+    /** True for fields a password manager could fill: password, e-mail, web inputs, or login-ish hints. */
+    private fun isLoginLike(info: EditorInfo?): Boolean {
+        if (info == null) return false
+        if (isPasswordInputType(info)) return true
+        val type = info.inputType
+        if (type and android.text.InputType.TYPE_MASK_CLASS == android.text.InputType.TYPE_CLASS_TEXT) {
+            val v = type and android.text.InputType.TYPE_MASK_VARIATION
+            if (v == android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+                v == android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
+                v == android.text.InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
+            ) return true
+        }
+        val label = ((info.hintText ?: "").toString() + " " + (info.fieldName ?: "") + " " + (info.label ?: "")).lowercase()
+        return Regex("user|mail|login|account|e-?mail|id\b|ユーザー|メール|アカウント|ログイン|ID").containsMatchIn(label)
+    }
 
     private fun isIncognito(info: EditorInfo?): Boolean =
         info != null && (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
@@ -606,6 +623,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
         super.onStartInput(attribute, restarting)
         isPasswordField = isPasswordInputType(attribute)
         isIncognitoField = isIncognito(attribute)
+        isLoginLikeField = isLoginLike(attribute)
         if (!restarting) {
             inlineGen++
             inlineViews = emptyList()
@@ -909,7 +927,16 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
 
     override fun onInlineSuggestionsResponse(response: android.view.inputmethod.InlineSuggestionsResponse): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
-        val list = response.inlineSuggestions
+        // Only login-like fields get password-manager chips, and at most 3 non-pinned ones, so that unrelated
+        // text fields (chat, search) are not flooded with vault entries. Matching to app/site is the service's job.
+        val list = if (!isLoginLikeField) {
+            emptyList()
+        } else {
+            var shown = 0
+            response.inlineSuggestions.filter { sg ->
+                if (sg.info.isPinned) true else (++shown <= 3)
+            }
+        }
         val gen = ++inlineGen
         if (list.isEmpty()) {
             inlineViews = emptyList()
