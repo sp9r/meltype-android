@@ -11,7 +11,7 @@ what was committed, which actions), language-mode switches, and words typed in E
 import collections
 import json
 import sys
-nif hasattr(sys.stdout, "reconfigure"):
+if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 
