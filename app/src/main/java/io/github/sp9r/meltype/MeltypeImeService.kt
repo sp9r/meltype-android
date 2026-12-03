@@ -51,6 +51,7 @@ import io.github.sp9r.meltype.core.AndroidMozcConverter
 import io.github.sp9r.meltype.core.AppEngineHolder
 import io.github.sp9r.meltype.core.CandidateItem
 import io.github.sp9r.meltype.core.CandidateKind
+import io.github.sp9r.meltype.core.ZenzEngine
 import io.github.sp9r.meltype.core.ClipboardHistory
 import io.github.sp9r.meltype.core.ClipboardImageEntry
 import io.github.sp9r.meltype.core.ClipboardImageStore
@@ -102,6 +103,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
     private lateinit var scoreEngine: ScoreEngine
     private lateinit var converter: AndroidMozcConverter
     private lateinit var session: CompositionSession
+    private lateinit var zenzEngine: ZenzEngine
     private lateinit var evalLogger: GlideEvalLogger
 
     @Volatile
@@ -201,6 +203,14 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             userDictProvider = { settings.getUserDictionary().associate { it.reading to it.word } },
             canLearn = { settings.learningEnabled }
         )
+        zenzEngine = ZenzEngine(this) { settings.zenzEnabled && !isPasswordField }
+        zenzEngine.onUpdated = {
+            pillHandler.post {
+                if (::session.isInitialized && !session.isEmpty) {
+                    session.refreshAfterRerank(getSurroundingTextBefore())?.let { renderSnapshot(it) }
+                }
+            }
+        }
         session = CompositionSession(
             dictionaries = dictionaries,
             scoreEngine = scoreEngine,
@@ -216,6 +226,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
                     preview
                 )
             },
+            zenz = zenzEngine,
             onCommitted = { reading, text ->
                 if (settings.learningEnabled && settings.phraseSuggestEnabled && !isPasswordField && !isIncognitoField) {
                     settings.recordCommittedPhrase(reading, text)
@@ -685,6 +696,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
         captureClipboard()
         applySettingsToViews()
         renderSnapshot(session.snapshot)
+        if (::zenzEngine.isInitialized) zenzEngine.warmUp()
     }
 
     override fun onWindowShown() {
@@ -1202,6 +1214,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.removePrimaryClipChangedListener(clipListener)
         } catch (_: Throwable) {
         }
+        if (::zenzEngine.isInitialized) zenzEngine.shutdown()
         bgExecutor.shutdownNow()
         glidePreviewExecutor.shutdownNow()
         clipboardImageExecutor.shutdownNow()

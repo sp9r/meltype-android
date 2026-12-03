@@ -17,6 +17,8 @@ interface KanjiConverter {
     fun candidates(reading: String): List<String>
     fun learn(context: String?, clauses: List<ConversionClause>): Boolean
     fun suggest(hiragana: String, context: String? = null, limit: Int = 8): List<String> = emptyList()
+    /** True when [text] for [reading] comes from the user dictionary / priority lists and must not be reranked. */
+    fun isPinned(reading: String, text: String): Boolean = false
 }
 
 object MozcRuntime {
@@ -155,6 +157,13 @@ class AndroidMozcConverter(
                 ?: fallbackConvert(hiragana)
             return applySupplementalSpans(hiragana, base, context, depth = 0)
         }
+    }
+
+    override fun isPinned(reading: String, text: String): Boolean {
+        if (userDictProvider()[reading] == text) return true
+        if (dictionaries?.readingToPhrases?.get(reading) == text) return true
+        if (dictionaries?.priorityBrandCandidates?.get(reading)?.contains(text) == true) return true
+        return learnedPriority(reading).contains(text)
     }
 
     override fun suggest(hiragana: String, context: String?, limit: Int): List<String> {

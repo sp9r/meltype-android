@@ -78,7 +78,9 @@ class CompositionSession(
     /** Prefix completions for (raw input, kana reading); empty by default. */
     private val phraseProvider: (raw: String, reading: String, preview: String) -> List<PhraseSuggestion> = { _, _, _ -> emptyList() },
     /** Called with (reading, committed text) when a whole composition is committed; used for phrase learning. */
-    private val onCommitted: (reading: String, text: String) -> Unit = { _, _ -> }
+    private val onCommitted: (reading: String, text: String) -> Unit = { _, _ -> },
+    /** Optional neural rerank (zenz); null or a hook that answers null keeps Mozc's order. */
+    private val zenz: ZenzHook? = null
 ) {
     private val buffer = StringBuilder()
     private val bufferSpatialHints = ArrayList<Map<Char, Float>>()
@@ -1480,6 +1482,7 @@ class CompositionSession(
                         }
 
                         var readingCursor = 0
+                        val zenzLeft = StringBuilder(segContext ?: "")
                         for ((cIdx, c) in clauses.withIndex()) {
                             val clauseOffset = readingCursor
                             readingCursor += c.reading.length
@@ -1492,11 +1495,15 @@ class CompositionSession(
                             val isExactMisspelling = misspellingCands.isNotEmpty() &&
                                 (c.text == RomajiDetector.toKatakana(c.reading) || c.text == c.reading) &&
                                 dictionaries.misspellingExact.containsKey(RomajiDetector.toKatakana(c.reading))
-                            val preferredText = if (isExactMisspelling) misspellingCands.first() else c.text
+                            val isLockedPrefixClause = usingCustomSplit && cIdx < (lockedLens?.size ?: 0)
+                            // Optional neural rerank: replaces Mozc's clause only when zenz is clearly more likely.
+                            val zenzBest = if (zenz != null && !isExactMisspelling && !isLockedPrefixClause &&
+                                !converter.isPinned(c.reading, c.text)
+                            ) zenz.lookup(zenzLeft.toString().ifEmpty { null }, c.reading, c.text, rawCands) else null
+                            val preferredText = if (isExactMisspelling) misspellingCands.first() else (zenzBest ?: c.text)
                             val typoList = if (cIdx == 0) didyouMeanForWholeSeg.toList() else emptyList()
                             val rawFbList = if (cIdx == 0 && rawTypoFallback != null) listOf(rawTypoFallback) else emptyList()
 
-                            val isLockedPrefixClause = usingCustomSplit && cIdx < (lockedLens?.size ?: 0)
                             val primaryRaw = rawCands.take(3)
                             val tailRaw = rawCands.drop(3)
                             // A single clause typed as a known English word (anti, japan, mini, oppo ...): offer the
@@ -1507,7 +1514,7 @@ class CompositionSession(
                             ) listOf(clauseRom) else emptyList()
                             val allCands = (
                                 (if (isExactMisspelling) misspellingCands else emptyList()) +
-                                    (if (isLockedPrefixClause) listOf(preferredText) else emptyList()) +
+                                    (if (isLockedPrefixClause || zenzBest != null) listOf(preferredText) else emptyList()) +
                                     primaryRaw +
                                     englishRawEarly +
                                     utilCands +
@@ -1524,6 +1531,7 @@ class CompositionSession(
                             val isLastSubClause = (cIdx == clauses.lastIndex)
                             val tailSuffix = if (isLastSubClause && pendingTail != "n") pendingTail else ""
                             val chosen = (selectedClauseTextByKey[tempKey] ?: preferredText) + tailSuffix
+                            zenzLeft.append(selectedClauseTextByKey[tempKey] ?: preferredText)
                             displayClauses.add(
                                 DisplayClause(
                                     segmentIndex = segIdx,
@@ -1865,7 +1873,14 @@ class CompositionSession(
             editKana = editKana,
             editKanaCaret = editKanaCaret
         )
+        zenz?.flush()
         return cachedSnapshot
+    }
+
+    /** Rebuilds the composition once the neural rerank answers arrived; null when nothing is being composed. */
+    fun refreshAfterRerank(surroundingContext: String?): CompositionSnapshot? {
+        if (buffer.isEmpty()) return null
+        return recompute(surroundingContext, keepFocus = true)
     }
 
     /**

@@ -150,6 +150,9 @@ class MainActivity : AppCompatActivity() {
         if (intent.getBooleanExtra("conveval", false)) {
             executor.execute { runConversionEval() }
         }
+        if (intent.getBooleanExtra("zenztest", false)) {
+            executor.execute { runZenzSelfTest() }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -168,6 +171,17 @@ class MainActivity : AppCompatActivity() {
         if (intent.getBooleanExtra("conveval", false)) {
             executor.execute { runConversionEval() }
         }
+        if (intent.getBooleanExtra("zenztest", false)) {
+            executor.execute { runZenzSelfTest() }
+        }
+    }
+
+    /** Starts the bundled zenz server and scores a few candidate sets; writes files/zenz_selftest.txt. */
+    private fun runZenzSelfTest() {
+        val eng = io.github.sp9r.meltype.core.ZenzEngine(this) { true }
+        val report = try { eng.selfTest() } catch (t: Throwable) { "selftest crashed: $t" }
+        File(filesDir, "zenz_selftest.txt").writeText(report)
+        eng.shutdown()
     }
 
     /**
@@ -272,7 +286,7 @@ class MainActivity : AppCompatActivity() {
         // 1-based rank of expected in the merged candidate list and whether clause conversion puts it first.
         val tab = '\u0009'
         val nl = '\u000A'
-        val rankSb = StringBuilder("kind${tab}reading${tab}expected${tab}cand_rank${tab}conv_top${tab}top5$nl")
+        val rankSb = StringBuilder("kind${tab}reading${tab}expected${tab}cand_rank${tab}conv_top${tab}top5${tab}top15$nl")
         for (line in inFile.readLines(Charsets.UTF_8)) {
             if (!(line.startsWith("R$tab") || line.startsWith("K$tab"))) continue
             val parts = line.split(tab)
@@ -283,7 +297,7 @@ class MainActivity : AppCompatActivity() {
             val rank = cands.indexOf(expected) + 1
             val conv = runCatching { converter.convertClauses(reading)?.joinToString("") { it.text } }.getOrNull().orEmpty()
             rankSb.append(parts[0]).append(tab).append(reading).append(tab).append(expected).append(tab)
-                .append(rank).append(tab).append(conv).append(tab).append(cands.take(5).joinToString("|")).append(nl)
+                .append(rank).append(tab).append(conv).append(tab).append(cands.take(5).joinToString("|")).append(tab).append(cands.take(15).joinToString("|")).append(nl)
         }
         File(filesDir, "rank_eval_out.tsv").writeText(rankSb.toString(), Charsets.UTF_8)
     }
@@ -1245,6 +1259,10 @@ class MainActivity : AppCompatActivity() {
         switchCard.addView(hairline())
         addSwitchRow(switchCard, "予測変換", "入力途中の読みの続きを含む候補と、確定後に続きやすい語の候補（よく続く語は端末内で学習）を出す", settings.predictionEnabled) {
             settings.predictionEnabled = it
+        }
+        switchCard.addView(hairline())
+        addSwitchRow(switchCard, "AI変換補正（zenz・実験的）", "同音異義語を文脈で選び直す。端末内だけで動作（外部へ送信しない）。使用中は約180MBのメモリを使い、入力直後の候補が少し遅れて入れ替わる。学習済みの変換を上書きすることがある", settings.zenzEnabled) {
+            settings.zenzEnabled = it
         }
         switchCard.addView(hairline())
         addSwitchRow(switchCard, "入力途中の定型文・よく使う語句の候補", "先頭の数文字で定型文と、よく確定した語句を候補に出す（学習は端末内のみ）", settings.phraseSuggestEnabled) {

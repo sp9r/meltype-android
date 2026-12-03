@@ -37,6 +37,8 @@
   - 長押し判定（0.38 秒・狭半径ガード）と上方向限定フリックにより、文字タップ・グライド・下方向ブレ・スペースバーでの誤爆を防いでいます。文字キーの上フリック記号入力は設定で ON/OFF 可能（既定 OFF）で、最下段の `ー`（上：`〜`）・`、`（上：`！`）・`。`（上：`？`）・`日/英`（上：絵文字）は常に軽い上フリックで入力できます。アイドル時クイック記号バー、`?123` / `=\<` / `テンキー`（電卓・電話番号配列）、記号入力後の自動復帰オプションも搭載しています。
 - **組み込み OSS Mozc 変換エンジン**:
   - `libmozc.so` (`arm64-v8a` / `x86_64`) と `mozc.data` によるオフライン連文節かな漢字変換と学習機能に対応しています。
+- **AI変換補正（zenz、実験的・既定OFF）**:
+  - 設定でONにすると、Mozc の上位候補をニューラルかな漢字変換モデル zenz（GPT-2 系、約74MB）で並べ替え、同音異義語を直前の文脈から選び直します。端末内だけで動作し、入力内容を外部へ送りません。パスワード欄では動作せず、失敗時は Mozc の結果のままです。必要なバイナリとモデルは `tools/fetch_zenz_assets.py` が取得します（arm64 のみ。無い場合は項目自体が無効）。
 - **その他の機能**:
   - 片手モード（全幅 / 左寄せ / 右寄せ）、ライト / ダーク / システム連動テーマ、ユーザー辞書
 
@@ -53,6 +55,7 @@
 
 ```powershell
 python tools/fetch_mozc_assets.py
+python tools/fetch_zenz_assets.py   # 任意。AI変換補正（zenz）用。arm64 のみ
 .\gradlew.bat testDebugUnitTest --no-daemon
 .\gradlew.bat assembleDebug --no-daemon
 ```
@@ -61,3 +64,4 @@ python tools/fetch_mozc_assets.py
 
 - 本プロジェクトは **GPL-3.0** (`LICENSE`) のもとで提供されます。
 - 上流の Meltype (`yksr-melt/Meltype`) 辞書データ、`AoneSenbongi/Meltype-Android` (`android-1.3.0`) の OSS Mozc Android ビルド成果物、および Unicode Emoji Data (`unicode-org/emoji`, Unicode-3.0) を利用しています。詳細は `THIRD_PARTY_NOTICES.txt` を参照してください。
+- AI変換補正には、Miwa-Keita 氏の zenz（`Miwa-Keita/zenz-v3.2-small-gguf`、CC BY-SA 4.0、https://huggingface.co/Miwa-Keita）と、公式ビルドの llama.cpp（ggml-org/llama.cpp、MIT License）を利用します。zenz のモデルファイルはリポジトリに含めず、`tools/fetch_zenz_assets.py` が公式配布元から取得します。

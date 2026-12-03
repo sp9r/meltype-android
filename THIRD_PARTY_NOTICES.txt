@@ -66488,3 +66488,9 @@ implication, estoppel or otherwise.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+## Meltype Android の AI変換補正（zenz）
+
+- zenz v3.2 small（GGUF Q5_K_M）: Miwa-Keita 氏作成。CC BY-SA 4.0。https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf 。ビルド時に tools/fetch_zenz_assets.py が公式配布元から取得し、GGUF のトークナイザ名メタデータだけを書き換えて同梱する（ファイルの内容は変えていない）。
+- llama.cpp（llama-server と共有ライブラリ、Android arm64 の公式ビルド b12939）: Copyright (c) 2023-2026 The ggml authors。MIT License。https://github.com/ggml-org/llama.cpp
+- 設計の参考: azooKey の Zenzai（MIT License）。https://github.com/azooKey/AzooKeyKanaKanjiConverter

@@ -161,6 +161,14 @@ class MeltypeSettings(context: Context) {
         get() = prefs.getBoolean(KEY_PREDICTION, true)
         set(value) = prefs.edit().putBoolean(KEY_PREDICTION, value).apply()
 
+    /**
+     * Neural kana-kanji rerank with the bundled zenz model (on-device only; uses extra memory while typing Japanese).
+     * Off by default: the measured gain over Mozc is small and it can override habits Mozc has learned.
+     */
+    var zenzEnabled: Boolean
+        get() = prefs.getBoolean(KEY_ZENZ, false)
+        set(value) = prefs.edit().putBoolean(KEY_ZENZ, value).apply()
+
     /** Local usage log (commits, candidate picks, language switches) to find what to improve. */
     var usageLoggingEnabled: Boolean
         get() = prefs.getBoolean(KEY_USAGE_LOGGING, true)
@@ -409,6 +417,7 @@ class MeltypeSettings(context: Context) {
     companion object {
         private const val KEY_ARROW_CARET = "arrow_keys_move_caret"
         private const val KEY_PREDICTION = "prediction_enabled"
+        private const val KEY_ZENZ = "zenz_enabled"
         private const val KEY_LEARNED_BIGRAMS = "learned_bigrams"
         private const val KEY_PHRASE_SUGGEST = "phrase_suggest_enabled"
         private const val KEY_USER_PHRASES = "user_phrases"

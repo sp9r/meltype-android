@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.sp9r.meltype"
         minSdk = 24
         targetSdk = 36
-        versionCode = 34
-        versionName = "1.13.3"
+        versionCode = 35
+        versionName = "1.14.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -31,7 +31,14 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("data")
+        noCompress += listOf("data", "gguf")
+    }
+
+    packaging {
+        jniLibs {
+            // The zenz llama-server binary is exec()ed from the native library directory, so the libs must be extracted.
+            useLegacyPackaging = true
+        }
     }
 
     compileOptions {
