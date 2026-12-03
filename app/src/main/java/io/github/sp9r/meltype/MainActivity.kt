@@ -186,7 +186,7 @@ class MainActivity : AppCompatActivity() {
         val dicts = dictionaries ?: AppEngineHolder.getDictionaries(applicationContext).also { dictionaries = it }
         MozcRuntime.ensureInitialized(applicationContext)
         val engine = ScoreEngine(dicts)
-        val converter = AndroidMozcConverter(dicts)
+        val converter = AndroidMozcConverter(dicts, canLearn = { false })
         val sb = StringBuilder("romaji\texpected\tmeltype\tmozc_only\tkana\tclauses\tms\n")
         for (line in inFile.readLines(Charsets.UTF_8)) {
             if (line.isBlank() || line.startsWith("#")) continue
@@ -267,6 +267,25 @@ class MainActivity : AppCompatActivity() {
                 .append(plain.snapshot.previewText).append('\n')
         }
         outFile.writeText(sb.toString(), Charsets.UTF_8)
+
+        // Ranking audit: "R<TAB>reading<TAB>expected" lines (and "K" for regression guards) report the
+        // 1-based rank of expected in the merged candidate list and whether clause conversion puts it first.
+        val tab = '\u0009'
+        val nl = '\u000A'
+        val rankSb = StringBuilder("kind${tab}reading${tab}expected${tab}cand_rank${tab}conv_top${tab}top5$nl")
+        for (line in inFile.readLines(Charsets.UTF_8)) {
+            if (!(line.startsWith("R$tab") || line.startsWith("K$tab"))) continue
+            val parts = line.split(tab)
+            if (parts.size < 3) continue
+            val reading = parts[1].trim()
+            val expected = parts[2].trim()
+            val cands = runCatching { converter.candidates(reading) }.getOrDefault(emptyList())
+            val rank = cands.indexOf(expected) + 1
+            val conv = runCatching { converter.convertClauses(reading)?.joinToString("") { it.text } }.getOrNull().orEmpty()
+            rankSb.append(parts[0]).append(tab).append(reading).append(tab).append(expected).append(tab)
+                .append(rank).append(tab).append(conv).append(tab).append(cands.take(5).joinToString("|")).append(nl)
+        }
+        File(filesDir, "rank_eval_out.tsv").writeText(rankSb.toString(), Charsets.UTF_8)
     }
 
     private fun applyLaunchIntentOptions(launchIntent: Intent?) {

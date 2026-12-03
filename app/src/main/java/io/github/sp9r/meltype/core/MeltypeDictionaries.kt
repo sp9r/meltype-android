@@ -101,6 +101,8 @@ class MeltypeDictionaries(source: DictionarySource) {
     val phraseEntries: Map<String, PhraseEntry>
     val readingToPhrases: Map<String, String>
     val extraCandidates: Map<String, List<String>>
+    /** candidates.txt entries marked with a leading `!`: shown before the engine's own first candidate. */
+    val priorityCandidates: Map<String, List<String>>
     val emojiCandidates: Map<String, List<String>>
     val englishEmojiCandidates: Map<String, List<String>>
     val kaomojiList: List<String>
@@ -320,9 +322,12 @@ class MeltypeDictionaries(source: DictionarySource) {
 
         // 8. candidates.txt (reading cand1 cand2 ..., tab-delimited when multi-word)
         val candMap = LinkedHashMap<String, MutableList<String>>()
+        val priorityMap = LinkedHashMap<String, MutableList<String>>()
         for (rawLine in readLines("candidates.txt")) {
-            val line = stripHashComment(rawLine)
+            var line = stripHashComment(rawLine)
             if (line.isEmpty()) continue
+            val isPriority = line.length > 1 && line[0] == '!'
+            if (isPriority) line = line.substring(1).trimStart()
             val parts = if ('\t' in line) {
                 line.split('\t').map { it.trim() }.filter { it.isNotEmpty() }
             } else {
@@ -334,10 +339,15 @@ class MeltypeDictionaries(source: DictionarySource) {
                 for (idx in 1 until parts.size) {
                     val w = parts[idx]
                     if (w !in list) list.add(w)
+                    if (isPriority) {
+                        val pl = priorityMap.getOrPut(r) { ArrayList() }
+                        if (w !in pl) pl.add(w)
+                    }
                 }
             }
         }
         extraCandidates = candMap
+        priorityCandidates = priorityMap
 
         // 9. emoji.txt + emoji-cldr.txt (reading\temoji1\temoji2...)
         val emojiMap = LinkedHashMap<String, MutableList<String>>()

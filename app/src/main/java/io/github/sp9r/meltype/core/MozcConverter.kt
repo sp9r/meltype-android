@@ -226,6 +226,11 @@ class AndroidMozcConverter(
         return words
     }
 
+    private val PRIORITY_PARTICLES = listOf(
+        "だなあ", "だよね", "から", "けど", "って", "でも", "とか", "まで", "だよ", "だな",
+        "が", "の", "は", "を", "に", "で", "と", "も", "へ", "ね", "よ", "だ"
+    )
+
     private val COMMON_COMPLETIONS: List<Pair<String, String>> = listOf(
         "ありがとう" to "ありがとう", "ありがとうございます" to "ありがとうございます",
         "ありがとうございました" to "ありがとうございました",
@@ -296,9 +301,29 @@ class AndroidMozcConverter(
         }
     }
 
+    /**
+     * Candidates the user wants first for [reading]: an exact `!` entry of candidates.txt, or a `!` stem plus a
+     * trailing particle (まさき + が -> 真幸が). Keeps frequently corrected words from landing at the end of the list.
+     */
+    internal fun learnedPriority(reading: String): List<String> {
+        val dict = dictionaries ?: return emptyList()
+        val map = dict.priorityCandidates
+        if (map.isEmpty()) return emptyList()
+        map[reading]?.let { return it }
+        for (p in PRIORITY_PARTICLES) {
+            if (reading.length > p.length && reading.endsWith(p)) {
+                val stem = map[reading.substring(0, reading.length - p.length)] ?: continue
+                val composed = stem.filter { w -> w.none { it.code < 128 && it.isLetter() } }.map { it + p }
+                if (composed.isNotEmpty()) return composed
+            }
+        }
+        return emptyList()
+    }
+
     private fun mergeCandidates(reading: String, mozc: List<String>, extras: List<String>): List<String> {
         val out = LinkedHashSet<String>()
         out.addAll(collectPriorityExtras(reading))
+        out.addAll(learnedPriority(reading))
         if (mozc.isNotEmpty()) {
             out.add(mozc.first())
         }
@@ -397,7 +422,9 @@ class AndroidMozcConverter(
                 Proto.blob(11, Proto.string(1, hiragana))
             )
             val updateOutput = call(5, Proto.concat(Proto.blob(4, update), surrounding))
-            val preSuggests = extractCandidateWords(updateOutput)
+            // Keep the dictionary completions (よろし→よろしく etc.) in this pre-cache too; without them the
+            // conversion pass filled the suggest cache with Mozc-only results and the completions never showed.
+            val preSuggests = (extractCandidateWords(updateOutput) + fallbackSuggest(hiragana, 8))
                 .filter { it.isNotEmpty() && it != hiragana }
                 .distinct()
             if (preSuggests.isNotEmpty()) {
@@ -421,7 +448,8 @@ class AndroidMozcConverter(
             val finalClauses = ArrayList<ConversionClause>(clauses.size)
             for (c in clauses) {
                 val orig = hiragana.substring(offset, (offset + c.reading.length).coerceAtMost(hiragana.length))
-                val restored = restoreSymbolWidth(c.text, orig)
+                val prioritized = learnedPriority(orig).firstOrNull { w -> w.none { it.code < 128 && it.isLetter() } }
+                val restored = prioritized ?: restoreSymbolWidth(c.text, orig)
                 finalClauses.add(ConversionClause(orig, restored))
                 offset += orig.length
             }

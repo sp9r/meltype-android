@@ -1499,10 +1499,17 @@ class CompositionSession(
                             val isLockedPrefixClause = usingCustomSplit && cIdx < (lockedLens?.size ?: 0)
                             val primaryRaw = rawCands.take(3)
                             val tailRaw = rawCands.drop(3)
+                            // A single clause typed as a known English word (anti, japan, mini, oppo ...): offer the
+                            // alphabet spelling right after the top conversions instead of at the very end.
+                            val englishRawEarly = if (clauses.size == 1 && clauseRom.length >= 3 &&
+                                clauseRom.all { it in 'a'..'z' } &&
+                                (dictionaries.englishAllWords.contains(clauseRom) || dictionaries.englishReadableWords.contains(clauseRom))
+                            ) listOf(clauseRom) else emptyList()
                             val allCands = (
                                 (if (isExactMisspelling) misspellingCands else emptyList()) +
                                     (if (isLockedPrefixClause) listOf(preferredText) else emptyList()) +
                                     primaryRaw +
+                                    englishRawEarly +
                                     utilCands +
                                     tailRaw +
                                     misspellingCands +

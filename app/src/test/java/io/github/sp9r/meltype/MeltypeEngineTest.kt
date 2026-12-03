@@ -1998,4 +1998,31 @@ class MeltypeEngineTest {
         assertFalse(reconverted.isEditing)
         assertTrue(reconverted.isConverting)
     }
+
+    @Test
+    fun priorityEntriesComeFirstAndComposeWithParticles() {
+        assertEquals("真幸", dictionaries.priorityCandidates["まさき"]?.firstOrNull())
+        assertEquals("マズイ", dictionaries.priorityCandidates["まずい"]?.firstOrNull())
+        val converter = AndroidMozcConverter(dictionaries)
+        assertEquals("真幸", converter.learnedPriority("まさき").first())
+        assertEquals("真幸が", converter.learnedPriority("まさきが").first())
+        assertEquals("ホントに", converter.learnedPriority("ほんとに").first())
+        assertEquals("マズイと", converter.learnedPriority("まずいと").first())
+        assertEquals("谷本は", converter.learnedPriority("たにもとは").first())
+        // ordinary readings and English-looking stems are untouched
+        assertTrue(converter.learnedPriority("あした").isEmpty())
+        assertTrue(converter.learnedPriority("が").isEmpty())
+    }
+
+    @Test
+    fun knownEnglishWordTypedAsRomajiIsOfferedEarly() {
+        val converter = AndroidMozcConverter(dictionaries)
+        for (word in listOf("anti", "japan", "mini", "oppo", "ahamo")) {
+            val session = CompositionSession(dictionaries, scoreEngine, converter)
+            for (ch in word) session.appendChar(ch)
+            val texts = session.snapshot.candidates.map { it.text }
+            val idx = texts.indexOf(word)
+            assertTrue("$word should be offered within the first 8 chips: $texts", idx in 0..7)
+        }
+    }
 }
