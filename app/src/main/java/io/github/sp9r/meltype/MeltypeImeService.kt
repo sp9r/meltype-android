@@ -164,6 +164,8 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
     private lateinit var expandedFooter: LinearLayout
 
     private var isExpandedPanelOpen: Boolean = false
+    /** Full candidate list (Gboard-style wrapped grid) shown by the candidate bar's ▼ while composing. */
+    private var candidateGridMode: Boolean = false
     private var isInlineBoundaryEdit: Boolean = false
     private var expandedTab: ExpandedTab = ExpandedTab.CANDIDATES
     private var selectedEmojiCategory: Int = 0
@@ -370,6 +372,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
                     isExpandedPanelOpen = true
                     isEmojiSearchActive = false
                     emojiSearchQuery.setLength(0)
+                    candidateGridMode = session.snapshot.let { it.isComposing && it.candidates.isNotEmpty() }
                 } else {
                     closeExpandedPanel()
                 }
@@ -681,10 +684,59 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
         if (discard) discardCompositionWithoutCommit()
     }
 
+    private var panelBackCallback: android.window.OnBackInvokedCallback? = null
+
+    /** Android 13+ delivers IME Back through the window's back dispatcher (not onKeyDown); close the panel first. */
+    private fun updateBackCallback(panelVisible: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val dispatcher = window?.window?.onBackInvokedDispatcher ?: return
+        if (panelVisible && panelBackCallback == null) {
+            val cb = android.window.OnBackInvokedCallback {
+                if (isExpandedPanelOpen) {
+                    closeExpandedPanel()
+                    syncExpandedPanelState(session.snapshot)
+                } else {
+                    updateBackCallback(false)
+                    requestHideSelf(0)
+                }
+            }
+            panelBackCallback = cb
+            dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, cb)
+        } else if (!panelVisible && panelBackCallback != null) {
+            panelBackCallback?.let { dispatcher.unregisterOnBackInvokedCallback(it) }
+            panelBackCallback = null
+        }
+    }
+
     private fun closeExpandedPanel() {
         isExpandedPanelOpen = false
+        candidateGridMode = false
+        updateBackCallback(false)
         isEmojiSearchActive = false
         emojiSearchQuery.setLength(0)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        // API 33+ routes Back through the back dispatcher callback (updateBackCallback) instead.
+        if (android.os.Build.VERSION.SDK_INT < 33 && keyCode == android.view.KeyEvent.KEYCODE_BACK && event?.repeatCount == 0 &&
+            isExpandedPanelOpen && ::expandedPanel.isInitialized && expandedPanel.visibility == View.VISIBLE
+        ) {
+            backConsumedByPanel = true
+            closeExpandedPanel()
+            syncExpandedPanelState(session.snapshot)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private var backConsumedByPanel = false
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_BACK && backConsumedByPanel) {
+            backConsumedByPanel = false
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -2854,7 +2906,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
         }
 
         val focusedText = snap.clauses.getOrNull(snap.focusedClauseIndex)?.text
-        for ((idx, item) in snap.candidates.withIndex()) {
+        for ((idx, item) in snap.candidates.take(BAR_CANDIDATE_LIMIT).withIndex()) {
             if (item.kind == CandidateKind.EMOJI && !canRenderEmoji(item.text)) {
                 continue
             }
@@ -2925,6 +2977,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
     private fun syncExpandedPanelState(snap: CompositionSnapshot, refreshTopBar: Boolean = true) {
         val inEmojiSearch = isExpandedPanelOpen && expandedTab == ExpandedTab.EMOJI && isEmojiSearchActive
         val panelVisible = isExpandedPanelOpen && !inEmojiSearch
+        updateBackCallback(panelVisible)
         expandPanelBtn.text = if (panelVisible) "▲" else "▼"
         topBar.visibility = View.VISIBLE
         dividerView.visibility = View.VISIBLE
@@ -2950,6 +3003,12 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
         expandedHeader.removeAllViews()
         expandedContent.removeAllViews()
         expandedFooter.removeAllViews()
+
+        if (candidateGridMode && expandedTab == ExpandedTab.CANDIDATES && snap.isComposing && snap.candidates.isNotEmpty()) {
+            populateCandidateGrid(snap)
+            return
+        }
+        candidateGridMode = false
 
         val dark = isDarkTheme()
         val accent = if (dark) Color.parseColor("#5C8AC4") else Color.parseColor("#4A6F9E")
@@ -3064,6 +3123,71 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
         if (expandedTab != ExpandedTab.CANDIDATES && !isEmojiSearchActive) {
             addPanelFooterActions(dark, barBg, border, textCol, mutedCol, accent)
         }
+    }
+
+    /** Gboard-style full candidate list: wrapped variable-width chips over the keyboard area, vertical scroll. */
+    private fun populateCandidateGrid(snap: CompositionSnapshot) {
+        val dark = isDarkTheme()
+        val accent = if (dark) Color.parseColor("#5C8AC4") else Color.parseColor("#4A6F9E")
+        val barBg = if (dark) Color.parseColor("#181B20") else Color.parseColor("#F5F6F7")
+        val cardBg = if (dark) Color.parseColor("#23272D") else Color.parseColor("#FFFFFF")
+        val border = if (dark) Color.parseColor("#2E333C") else Color.parseColor("#DFE2E6")
+        val textCol = if (dark) Color.parseColor("#ECEEF0") else Color.parseColor("#202328")
+        val mutedCol = if (dark) Color.parseColor("#8D95A0") else Color.parseColor("#737A84")
+
+        expandedRecyclerHost.visibility = View.GONE
+        expandedScroll.visibility = View.VISIBLE
+        expandedContent.setPadding(dp(8), dp(6), dp(8), dp(8))
+
+        expandedHeader.setBackgroundColor(barBg)
+        val headRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(6), dp(4))
+        }
+        val focusedClause = snap.clauses.getOrNull(snap.focusedClauseIndex)
+        headRow.addView(TextView(this).apply {
+            text = "変換候補 ${snap.candidates.size}件" + (focusedClause?.reading?.let { "  ・  $it" } ?: "")
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(mutedCol)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        headRow.addView(makePanelButton("詳細", cardBg, textCol, border) {
+            candidateGridMode = false
+            syncExpandedPanelState(session.snapshot)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26)).apply { marginStart = dp(4) }
+        })
+        expandedHeader.addView(headRow)
+        expandedHeader.addView(View(this).apply {
+            setBackgroundColor(border)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+        })
+
+        val flow = io.github.sp9r.meltype.ui.CandidateFlowLayout(this, dp(5), dp(40))
+        for (item in snap.candidates) {
+            if (item.kind == CandidateKind.EMOJI && !canRenderEmoji(item.text)) continue
+            val label = if (item.kind == CandidateKind.GLIDE_ALT && item.subtitle.isNotEmpty()) {
+                item.subtitle
+            } else if (item.subtitle.isNotEmpty()) {
+                "${item.text} (${item.subtitle})"
+            } else {
+                item.text
+            }
+            val isAlt = item.kind == CandidateKind.GLIDE_ALT || item.kind == CandidateKind.CORRECTION
+            val btn = makePanelButton(label, cardBg, textCol, if (isAlt) accent else border) {
+                // Same confirm path as the candidate bar; the grid always returns to the normal keyboard.
+                selectCandidateAndLog(snap, item, closeExpanded = true)
+            }
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (item.kind == CandidateKind.EMOJI) 17f else 15f)
+            btn.setPadding(dp(12), dp(4), dp(12), dp(4))
+            btn.ellipsize = android.text.TextUtils.TruncateAt.END
+            flow.addView(btn, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+        }
+        expandedContent.addView(flow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        expandedScroll.post { expandedScroll.scrollTo(0, 0) }
     }
 
     private fun populateCandidatesTab(
@@ -4181,6 +4305,8 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     companion object {
+        /** The candidate bar renders at most this many chips; the full list lives in the ▼ grid. */
+        const val BAR_CANDIDATE_LIMIT = 40
         private const val PASTE_OFFER_MS = 5L * 60 * 1000
         private val DEFAULT_RECENT_EMOJIS = listOf(
             "😀", "😂", "🤣", "😊", "🙏", "🙇", "👍", "✨", "🔥",

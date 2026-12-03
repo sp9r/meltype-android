@@ -1584,7 +1584,7 @@ class CompositionSession(
                 .distinct()
             val exactEmojiSet = exactEmojiList.toSet()
 
-            for (cand in focused.candidates.take(40)) {
+            for (cand in focused.candidates.take(MAX_LIST_CANDIDATES)) {
                 if (cand in exactEmojiSet) continue
                 val isMisspellFix = cand in focusedMisspellings
                 barCandidates.add(
@@ -2082,6 +2082,9 @@ class CompositionSession(
     }
 
     companion object {
+        /** Upper bound of conversion candidates kept per clause (candidate bar shows the first 40; the ▼ grid shows all). */
+        const val MAX_LIST_CANDIDATES = 200
+
         private val KANA_PREFIX_TO_ROMAJI = mapOf(
             "っち" to "tchi", "っし" to "sshi", "っ" to "ltu",
             "き" to "ki", "ぎ" to "gi", "し" to "shi", "じ" to "ji",
