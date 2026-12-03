@@ -5,18 +5,27 @@ plugins {
 android {
     namespace = "io.github.sp9r.meltype"
     compileSdk = 36
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "io.github.sp9r.meltype"
         minSdk = 24
         targetSdk = 36
-        versionCode = 35
-        versionName = "1.14.0"
+        versionCode = 36
+        versionName = "1.15.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+
+        externalNativeBuild {
+            cmake {
+                // The in-process llama.cpp (zenz) is built for real phones only; the x86_64 emulator build skips it.
+                abiFilters += listOf("arm64-v8a")
+                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+            }
         }
     }
 
@@ -36,8 +45,14 @@ android {
 
     packaging {
         jniLibs {
-            // The zenz llama-server binary is exec()ed from the native library directory, so the libs must be extracted.
             useLegacyPackaging = true
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
         }
     }
 

@@ -38,7 +38,7 @@
 - **組み込み OSS Mozc 変換エンジン**:
   - `libmozc.so` (`arm64-v8a` / `x86_64`) と `mozc.data` によるオフライン連文節かな漢字変換と学習機能に対応しています。
 - **AI変換補正（zenz、実験的・既定OFF）**:
-  - 設定でONにすると、Mozc の上位候補をニューラルかな漢字変換モデル zenz（GPT-2 系、約74MB）で並べ替え、同音異義語を直前の文脈から選び直します。端末内だけで動作し、入力内容を外部へ送りません。パスワード欄では動作せず、失敗時は Mozc の結果のままです。必要なバイナリとモデルは `tools/fetch_zenz_assets.py` が取得します（arm64 のみ。無い場合は項目自体が無効）。
+  - 設定でONにすると、Mozc の上位候補をニューラルかな漢字変換モデル zenz（GPT-2 系、約74MB）で並べ替え、同音異義語を直前の文脈から選び直します。端末内だけで動作し、入力内容を外部へ送りません。パスワード欄では動作せず、失敗時は Mozc の結果のままです。llama.cpp を JNI でアプリ内に直接組み込み（子プロセス・ソケットなし）、モデルは使うときだけ mmap で読み込み、しばらく使わないと解放します。llama.cpp のソースとモデルは `tools/fetch_zenz_assets.py` が取得し、Android NDK でビルドします（arm64 のみ。無い場合は項目自体が無効）。
 - **その他の機能**:
   - 片手モード（全幅 / 左寄せ / 右寄せ）、ライト / ダーク / システム連動テーマ、ユーザー辞書
 
@@ -55,13 +55,15 @@
 
 ```powershell
 python tools/fetch_mozc_assets.py
-python tools/fetch_zenz_assets.py   # 任意。AI変換補正（zenz）用。arm64 のみ
+python tools/fetch_zenz_assets.py   # AI変換補正（zenz）用。llama.cpp b12939 のソースとモデルを取得（arm64 のみ）
 .\gradlew.bat testDebugUnitTest --no-daemon
 .\gradlew.bat assembleDebug --no-daemon
 ```
+
+zenz は llama.cpp をその場でビルドするため、Android SDK の NDK（`27.2.12479018`）と CMake（`3.31.6`）が必要です。`build.ps1` は `ANDROID_HOME`（未設定なら `%LOCALAPPDATA%\Android\Sdk`）を見て、無ければ Google 公式の `sdkmanager` で取得します（パスの直書きはありません）。ネイティブコードは `app/src/main/cpp/`（`zenz_jni.cpp` が薄い JNI ラッパー、`CMakeLists.txt` が ggml+llama のみを静的ビルド）にあります。
 
 ## ライセンスと謝辞
 
 - 本プロジェクトは **GPL-3.0** (`LICENSE`) のもとで提供されます。
 - 上流の Meltype (`yksr-melt/Meltype`) 辞書データ、`AoneSenbongi/Meltype-Android` (`android-1.3.0`) の OSS Mozc Android ビルド成果物、および Unicode Emoji Data (`unicode-org/emoji`, Unicode-3.0) を利用しています。詳細は `THIRD_PARTY_NOTICES.txt` を参照してください。
-- AI変換補正には、Miwa-Keita 氏の zenz（`Miwa-Keita/zenz-v3.2-small-gguf`、CC BY-SA 4.0、https://huggingface.co/Miwa-Keita）と、公式ビルドの llama.cpp（ggml-org/llama.cpp、MIT License）を利用します。zenz のモデルファイルはリポジトリに含めず、`tools/fetch_zenz_assets.py` が公式配布元から取得します。
+- AI変換補正には、Miwa-Keita 氏の zenz（`Miwa-Keita/zenz-v3.2-small-gguf`、CC BY-SA 4.0、https://huggingface.co/Miwa-Keita）と、llama.cpp（ggml-org/llama.cpp、MIT License。公式ソースを NDK でビルド）を利用します。zenz のモデルファイルと llama.cpp のソースはリポジトリに含めず、`tools/fetch_zenz_assets.py` が公式配布元から取得します。

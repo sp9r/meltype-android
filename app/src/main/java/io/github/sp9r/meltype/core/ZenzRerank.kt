@@ -27,7 +27,7 @@ object ZenzRerank {
         return sb.toString()
     }
 
-    /** Characters the grammar-constrained scoring can carry safely, and candidate kinds worth scoring. */
+    /** Candidate kinds worth scoring (short, BMP-only, no quotes or control characters). */
     fun scorable(text: String): Boolean {
         if (text.isEmpty() || text.length > MAX_CANDIDATE_LENGTH) return false
         for (ch in text) {
@@ -68,7 +68,4 @@ object ZenzRerank {
 
     fun cacheKey(left: String?, reading: String, base: String, candidates: List<String>): String =
         left.orEmpty().takeLast(MAX_LEFT_CONTEXT) + "\u0001" + reading + "\u0001" + base + "\u0001" + candidates.joinToString("\u0002")
-
-    /** GBNF grammar that only allows [text] followed by the end of the sequence. */
-    fun grammarFor(text: String): String = "root ::= \"$text\""
 }

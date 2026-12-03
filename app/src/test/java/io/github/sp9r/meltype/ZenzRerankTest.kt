@@ -1,6 +1,5 @@
 package io.github.sp9r.meltype
 
-import io.github.sp9r.meltype.core.ZenzEngine
 import io.github.sp9r.meltype.core.ZenzRerank
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,20 +56,5 @@ class ZenzRerankTest {
         assertNull(ZenzRerank.pick("橋", mapOf("端" to -1.0), 1.0))
         assertNull(ZenzRerank.pick("橋", mapOf("橋" to Double.NaN, "端" to 0.0), 1.0))
         assertEquals("箸", ZenzRerank.pick("橋", mapOf("橋" to -9.0, "端" to -4.0, "箸" to -1.0), 3.0))
-    }
-
-    @Test
-    fun grammarQuotesCandidate() {
-        assertEquals("root ::= \"橋\"", ZenzRerank.grammarFor("橋"))
-    }
-
-    @Test
-    fun parseResponseHandlesPlainAndChunked() {
-        val plain = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd".toByteArray()
-        assertEquals("abcd", ZenzEngine.parseResponse(plain))
-        val chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n".toByteArray()
-        assertEquals("abcd", ZenzEngine.parseResponse(chunked))
-        assertNull(ZenzEngine.parseResponse("HTTP/1.1 500 X\r\n\r\nzz".toByteArray()))
-        assertNull(ZenzEngine.parseResponse("garbage".toByteArray()))
     }
 }

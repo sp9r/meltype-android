@@ -13,6 +13,8 @@ private/
 app/src/main/jniLibs/
 app/src/main/assets/mozc.data
 app/src/main/assets/zenz.gguf
+app/src/main/cpp/third_party/
+app/.cxx/
 
 # Usage logs pulled from the phone (contain typed text)
 *.jsonl

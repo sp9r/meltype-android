@@ -1,12 +1,8 @@
 package io.github.sp9r.meltype.core
 
 import android.content.Context
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
 import android.os.Build
 import android.util.Log
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -27,17 +23,14 @@ interface ZenzHook {
 }
 
 /**
- * Optional neural rerank with zenz (GPT-2 kana-kanji model, CC BY-SA 4.0) run by the official llama.cpp server binary.
- * The binary ships as a native library, runs as a child process of the keyboard and talks HTTP over a UNIX socket
- * in the app's private storage, so nothing is sent off the device and no network permission is needed.
- * Every failure falls back to Mozc's own order.
+ * Optional neural rerank with zenz (GPT-2 kana-kanji model, CC BY-SA 4.0) run in-process by llama.cpp through JNI.
+ * The model is memory-mapped on first use, scored on a single background thread and released after a while without
+ * use, so nothing is sent off the device and no network permission is needed. Every failure falls back to Mozc's order.
  */
 class ZenzEngine(context: Context, private val enabled: () -> Boolean) : ZenzHook {
     private val appContext = context.applicationContext
     private val workDir = File(appContext.filesDir, "zenz")
-    private val sockFile = File(workDir, "zenz.sock")
     private val modelFile = File(workDir, "zenz.gguf")
-    private val serverBinary = File(appContext.applicationInfo.nativeLibraryDir, "libzenzserver.so")
 
     /** Called (on a background thread) after a batch of results was cached. */
     @Volatile
@@ -59,11 +52,13 @@ class ZenzEngine(context: Context, private val enabled: () -> Boolean) : ZenzHoo
     private val executor = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "zenz-worker").apply { isDaemon = true } }
     private var scheduled: ScheduledFuture<*>? = null
     private var idleStop: ScheduledFuture<*>? = null
-    private var process: Process? = null
+
+    /** Native model handle (0 = not loaded). Only touched from the worker thread. */
+    private var handle = 0L
     private var failedUntil = 0L
 
     val supported: Boolean
-        get() = Build.SUPPORTED_ABIS.contains("arm64-v8a") && serverBinary.exists() && assetPresent()
+        get() = Build.SUPPORTED_ABIS.contains("arm64-v8a") && ZenzNative.available && assetPresent()
 
     private fun assetPresent(): Boolean = try {
         appContext.assets.openFd(MODEL_ASSET).use { it.length > 0 }
@@ -97,16 +92,16 @@ class ZenzEngine(context: Context, private val enabled: () -> Boolean) : ZenzHoo
         }
     }
 
-    /** Starts the server ahead of the first request (e.g. when a text field gets focus). */
+    /** Loads the model ahead of the first request (e.g. when a text field gets focus). */
     fun warmUp() {
         if (!enabled() || System.currentTimeMillis() < failedUntil) return
         executor.execute {
-            if (ensureServer()) armIdleStop()
+            if (ensureLoaded()) armIdleStop()
         }
     }
 
     fun shutdown() {
-        executor.execute { stopServer() }
+        executor.execute { unload() }
         executor.shutdown()
     }
 
@@ -116,16 +111,17 @@ class ZenzEngine(context: Context, private val enabled: () -> Boolean) : ZenzHoo
         for (req in batch) {
             if (pending.get() != null) break // newer typing: drop the rest, results so far stay cached
             if (synchronized(cache) { cache.containsKey(req.key) }) continue
-            if (!ensureServer()) {
+            if (!ensureLoaded()) {
                 failedUntil = System.currentTimeMillis() + RETRY_AFTER_MS
                 synchronized(cache) { cache[req.key] = Cached(null) }
                 break
             }
             val scores = HashMap<String, Double>()
             var ok = true
+            val prompt = ZenzRerank.prompt(req.left, req.reading)
             for (cand in req.cands) {
                 if (pending.get() != null) { ok = false; break }
-                val s = score(ZenzRerank.prompt(req.left, req.reading), cand)
+                val s = score(prompt, cand)
                 if (s == null) { ok = false; break }
                 scores[cand] = s
             }
@@ -139,12 +135,13 @@ class ZenzEngine(context: Context, private val enabled: () -> Boolean) : ZenzHoo
         if (computed) onUpdated?.invoke()
     }
 
-    /** Diagnostic run for the on-device check: start time, per-candidate scores and latency. */
+    /** Diagnostic run for the on-device check: load time, per-candidate scores, latency and memory. */
     fun selfTest(): String = executor.submit<String> {
         val sb = StringBuilder()
+        sb.append("rss_before_load=").append(selfStatus("VmRSS")).append(" anon=").append(selfStatus("RssAnon")).append("\n")
         val t0 = System.currentTimeMillis()
-        val up = ensureServer()
-        sb.append("supported=$supported start=$up ms=${System.currentTimeMillis() - t0} err=$lastError\n")
+        val up = ensureLoaded()
+        sb.append("supported=$supported load=$up ms=${System.currentTimeMillis() - t0} err=$lastError\n")
         if (up) {
             val cases = listOf(
                 Triple("私は", "はしをわたる", listOf("橋を渡る", "端を渡る", "箸を渡る")),
@@ -159,32 +156,32 @@ class ZenzEngine(context: Context, private val enabled: () -> Boolean) : ZenzHoo
                     sb.append("$left|$reading|$c score=$s ms=${System.currentTimeMillis() - t}\n")
                 }
             }
-            val rss = try { File("/proc/${processPid()}/status").readLines().filter { it.startsWith("VmRSS") }.joinToString() } catch (_: Throwable) { "n/a" }
-            sb.append("server_rss=$rss\n")
+            sb.append("rss=").append(selfStatus("VmRSS")).append(" rss_anon=").append(selfStatus("RssAnon"))
+                .append(" rss_file=").append(selfStatus("RssFile")).append("\n")
         }
-        sb.append("log_tail=").append(lastServerLog.takeLast(400))
+        unload()
+        Runtime.getRuntime().gc()
+        sb.append("rss_after_unload=").append(selfStatus("VmRSS")).append(" anon=").append(selfStatus("RssAnon")).append("\n")
         sb.toString()
     }.get(120, TimeUnit.SECONDS)
 
-    private fun processPid(): Long = try {
-        val f = process!!.javaClass.getDeclaredField("pid")
-        f.isAccessible = true
-        (f.get(process) as Number).toLong()
-    } catch (_: Throwable) { -1L }
+    private fun selfStatus(key: String): String = try {
+        File("/proc/self/status").readLines().firstOrNull { it.startsWith("$key:") }?.substringAfter(':')?.trim() ?: "n/a"
+    } catch (_: Throwable) {
+        "n/a"
+    }
 
     private fun armIdleStop() {
         synchronized(this) {
             idleStop?.cancel(false)
-            idleStop = executor.schedule({ stopServer() }, IDLE_STOP_MS, TimeUnit.MILLISECONDS)
+            idleStop = executor.schedule({ unload() }, IDLE_STOP_MS, TimeUnit.MILLISECONDS)
         }
     }
 
-    // --- server process ---
+    // --- model lifecycle (worker thread only) ---
 
-    private fun ensureServer(): Boolean {
-        val p = process
-        if (p != null && p.isAlive && sockFile.exists()) return true
-        stopServer()
+    private fun ensureLoaded(): Boolean {
+        if (handle != 0L) return true
         try {
             if (!supported) { lastError = "unsupported"; return false }
             workDir.mkdirs()
@@ -196,161 +193,41 @@ class ZenzEngine(context: Context, private val enabled: () -> Boolean) : ZenzHoo
                 }
                 if (!tmp.renameTo(modelFile)) { lastError = "model rename failed"; return false }
             }
-            sockFile.delete()
-            val cmd = listOf(
-                serverBinary.absolutePath, "-m", modelFile.absolutePath,
-                "--host", sockFile.absolutePath,
-                "--no-webui", "--no-slots", "--no-warmup", "-np", "1", "-c", "512", "-t", "3"
-            )
-            val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
-            pb.environment()["LD_LIBRARY_PATH"] = appContext.applicationInfo.nativeLibraryDir
-            val proc = pb.start()
-            process = proc
-            Thread({
-                try {
-                    val tail = ByteArrayOutputStream()
-                    val buf = ByteArray(4096)
-                    proc.inputStream.use { ins ->
-                        while (true) {
-                            val n = ins.read(buf)
-                            if (n < 0) break
-                            tail.write(buf, 0, n)
-                            if (tail.size() > 16384) {
-                                val keep = tail.toByteArray().takeLast(4096).toByteArray()
-                                tail.reset(); tail.write(keep)
-                            }
-                            lastServerLog = String(tail.toByteArray(), Charsets.UTF_8)
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
-            }, "zenz-log").apply { isDaemon = true }.start()
-            val deadline = System.currentTimeMillis() + START_TIMEOUT_MS
-            while (System.currentTimeMillis() < deadline) {
-                if (!proc.isAlive) {
-                    lastError = "server exited: " + lastServerLog.takeLast(300)
-                    return false
-                }
-                if (sockFile.exists() && httpGet("/health") != null) return true
-                Thread.sleep(40)
-            }
-            lastError = "server start timeout: " + lastServerLog.takeLast(300)
-            stopServer()
-            return false
+            val h = ZenzNative.nativeLoad(modelFile.absolutePath, THREADS)
+            if (h == 0L) { lastError = "model load failed"; return false }
+            handle = h
+            lastError = null
+            return true
         } catch (t: Throwable) {
             lastError = t.toString()
-            Log.w(TAG, "zenz start failed", t)
-            stopServer()
+            Log.w(TAG, "zenz load failed", t)
             return false
         }
     }
 
-    @Volatile
-    private var lastServerLog: String = ""
-
-    private fun stopServer() {
-        process?.let {
-            try { it.destroy() } catch (_: Throwable) {}
+    private fun unload() {
+        val h = handle
+        handle = 0L
+        if (h != 0L) {
+            try { ZenzNative.nativeFree(h) } catch (_: Throwable) {}
         }
-        process = null
-        sockFile.delete()
     }
 
     // --- scoring ---
 
     /** Log-likelihood of [cand] given [prompt] (sum over its tokens plus the end token), or null on failure. */
     internal fun score(prompt: String, cand: String): Double? {
-        val body = JSONObject()
-            .put("prompt", prompt)
-            .put("grammar", ZenzRerank.grammarFor(cand))
-            .put("n_predict", (cand.length * 4 + 8).coerceAtMost(128))
-            .put("n_probs", 1)
-            .put("temperature", 0)
-            .put("cache_prompt", true)
-            .toString()
-        val resp = httpPost("/completion", body) ?: return null
-        return try {
-            val j = JSONObject(resp)
-            val probs = j.optJSONArray("completion_probabilities") ?: return null
-            if (probs.length() == 0 || j.optString("content") != cand) return Double.NEGATIVE_INFINITY
-            var sum = 0.0
-            for (i in 0 until probs.length()) sum += probs.getJSONObject(i).getDouble("logprob")
-            sum
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun httpGet(path: String): String? = http("GET", path, null)
-    private fun httpPost(path: String, body: String): String? = http("POST", path, body)
-
-    private fun http(method: String, path: String, body: String?): String? {
-        val sock = LocalSocket()
-        try {
-            sock.connect(LocalSocketAddress(sockFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
-            sock.soTimeout = REQUEST_TIMEOUT_MS
-            val bytes = body?.toByteArray(Charsets.UTF_8)
-            val head = StringBuilder("$method $path HTTP/1.1\r\nHost: zenz\r\nConnection: close\r\n")
-            if (bytes != null) head.append("Content-Type: application/json\r\nContent-Length: ${bytes.size}\r\n")
-            head.append("\r\n")
-            val out = sock.outputStream
-            out.write(head.toString().toByteArray(Charsets.ISO_8859_1))
-            if (bytes != null) out.write(bytes)
-            out.flush()
-            val data = ByteArrayOutputStream()
-            val buf = ByteArray(8192)
-            val ins = sock.inputStream
-            while (true) {
-                val n = ins.read(buf)
-                if (n < 0) break
-                data.write(buf, 0, n)
-            }
-            return parseResponse(data.toByteArray())
-        } catch (_: Throwable) {
-            return null
-        } finally {
-            try { sock.close() } catch (_: Throwable) {}
-        }
+        if (handle == 0L) return null
+        val s = try { ZenzNative.nativeScore(handle, prompt, cand) } catch (_: Throwable) { Double.NaN }
+        return if (s.isNaN()) null else s
     }
 
     companion object {
         private const val TAG = "MeltypeZenz"
         const val MODEL_ASSET = "zenz.gguf"
         private const val DEBOUNCE_MS = 120L
-        private const val IDLE_STOP_MS = 150_000L
+        private const val IDLE_STOP_MS = 90_000L
         private const val RETRY_AFTER_MS = 60_000L
-        private const val START_TIMEOUT_MS = 20_000L
-        private const val REQUEST_TIMEOUT_MS = 5_000
-
-        /** Body of a 200 response (de-chunked), or null for any other status or a malformed reply. */
-        internal fun parseResponse(raw: ByteArray): String? {
-            val text = String(raw, Charsets.ISO_8859_1)
-            val split = text.indexOf("\r\n\r\n")
-            if (split < 0) return null
-            val head = text.substring(0, split)
-            val status = head.lineSequence().firstOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull()
-            if (status != 200) return null
-            val bodyBytes = raw.copyOfRange(split + 4, raw.size)
-            val chunked = head.lineSequence().any { it.startsWith("Transfer-Encoding:", true) && it.contains("chunked", true) }
-            val decoded = if (chunked) dechunk(bodyBytes) ?: return null else bodyBytes
-            return String(decoded, Charsets.UTF_8)
-        }
-
-        private fun dechunk(b: ByteArray): ByteArray? {
-            val out = ByteArrayOutputStream()
-            var i = 0
-            while (i < b.size) {
-                var j = i
-                while (j + 1 < b.size && !(b[j] == '\r'.code.toByte() && b[j + 1] == '\n'.code.toByte())) j++
-                if (j + 1 >= b.size) return null
-                val size = String(b, i, j - i, Charsets.ISO_8859_1).substringBefore(';').trim().toIntOrNull(16) ?: return null
-                i = j + 2
-                if (size == 0) return out.toByteArray()
-                if (i + size > b.size) return null
-                out.write(b, i, size)
-                i += size + 2
-            }
-            return null
-        }
+        private const val THREADS = 3
     }
 }

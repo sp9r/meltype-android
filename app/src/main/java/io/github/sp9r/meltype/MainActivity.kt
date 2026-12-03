@@ -1261,7 +1261,7 @@ class MainActivity : AppCompatActivity() {
             settings.predictionEnabled = it
         }
         switchCard.addView(hairline())
-        addSwitchRow(switchCard, "AI変換補正（zenz・実験的）", "同音異義語を文脈で選び直す。端末内だけで動作（外部へ送信しない）。使用中は約180MBのメモリを使い、入力直後の候補が少し遅れて入れ替わる。学習済みの変換を上書きすることがある", settings.zenzEnabled) {
+        addSwitchRow(switchCard, "AI変換補正（zenz・実験的）", "同音異義語を文脈で選び直す。端末内だけで動作（外部へ送信しない）。使用中は約100MB（一定時間使わないと解放）のメモリを使い、入力直後の候補が少し遅れて入れ替わる。学習済みの変換を上書きすることがある", settings.zenzEnabled) {
             settings.zenzEnabled = it
         }
         switchCard.addView(hairline())
