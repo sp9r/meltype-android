@@ -1454,13 +1454,14 @@ class MeltypeEngineTest {
         var list = emptyList<io.github.sp9r.meltype.core.LearnedBigram>()
         val np = io.github.sp9r.meltype.core.NextWordPredictor
         list = np.record(list, "ありがとう", "ございます", 1)
-        assertTrue("one occurrence is not enough", np.predict(list, "ありがとう").isEmpty())
+        assertEquals("one occurrence is not enough: only the fixed phrases", listOf("ございます", "ございました"), np.predict(list, "ありがとう"))
+        assertTrue("no history, no fixed phrase", np.predict(list, "ふつう").isEmpty())
         list = np.record(list, "ありがとう", "ございます", 2)
         list = np.record(list, "ありがとう", "ございました", 3)
         list = np.record(list, "ありがとう", "ございました", 4)
         list = np.record(list, "ありがとう", "ございました", 5)
         assertEquals(listOf("ございました", "ございます"), np.predict(list, "ありがとう"))
-        assertTrue(np.predict(list, "おはよう").isEmpty())
+        assertEquals(listOf("お願いします", "お願いいたします"), np.predict(list, "よろしく"))
         assertEquals(list, np.record(list, "", "あ", 6))
         assertEquals(list, np.record(list, "。", "。", 6))
     }

@@ -40,15 +40,15 @@ if ($env:ANDROID_HOME) {
     if (-not (Test-Path (Join-Path $env:ANDROID_HOME "cmake\$CmakeVersion"))) { $missing += "cmake;$CmakeVersion" }
     if ($missing.Count -gt 0) {
         Write-Host "Installing Android SDK packages from Google: $($missing -join ', ')"
-        $sdkmanager = Join-Path $env:ANDROID_HOME "cmdline-tools\latestin\sdkmanager.bat"
+        $sdkmanager = Join-Path $env:ANDROID_HOME "cmdline-tools\latest\bin\sdkmanager.bat"
         "y`n" * 10 | & $sdkmanager "--sdk_root=$env:ANDROID_HOME" @missing
         if ($LASTEXITCODE -ne 0) { throw "sdkmanager failed" }
     }
 }
-if (-not (Test-Path (Join-Path $ProjectRoot "app\src\main\cpp	hird_party\llama.cpp\CMakeLists.txt")) -or
-    -not (Test-Path (Join-Path $ProjectRoot "app\src\mainssets\zenz.gguf"))) {
+if (-not (Test-Path (Join-Path $ProjectRoot "app\src\main\cpp\third_party\llama.cpp\CMakeLists.txt")) -or
+    -not (Test-Path (Join-Path $ProjectRoot "app\src\main\assets\zenz.gguf"))) {
     Write-Host "Fetching llama.cpp source and the zenz model..."
-    python (Join-Path $ProjectRoot "toolsetch_zenz_assets.py")
+    python (Join-Path $ProjectRoot "tools\fetch_zenz_assets.py")
     if ($LASTEXITCODE -ne 0) { throw "zenz asset fetch failed" }
 }
 

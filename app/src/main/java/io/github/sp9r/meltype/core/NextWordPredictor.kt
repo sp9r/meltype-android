@@ -16,13 +16,30 @@ object NextWordPredictor {
 
     private fun usable(s: String) = s.isNotEmpty() && s.length <= MAX_TEXT_LEN && s.any { it.isLetterOrDigit() }
 
+    /** Fixed set phrases that are offered right after a commit until the user's own history takes over. */
+    private val STATIC_NEXT: Map<String, List<String>> = mapOf(
+        "よろしく" to listOf("お願いします", "お願いいたします"),
+        "ありがとう" to listOf("ございます", "ございました"),
+        "お願い" to listOf("します", "いたします"),
+        "お疲れ" to listOf("様です", "様でした"),
+        "おはよう" to listOf("ございます"),
+        "こんにちは" to listOf("。"),
+        "すみません" to listOf("、"),
+        "申し訳" to listOf("ございません", "ありません"),
+        "失礼" to listOf("いたします", "します"),
+        "承知" to listOf("しました", "いたしました"),
+        "了解" to listOf("です", "しました"),
+        "確認" to listOf("します", "お願いします"),
+    )
+
     fun predict(learned: List<LearnedBigram>, prev: String, limit: Int = MAX_SUGGESTIONS): List<String> {
         val p = prev.trim()
         if (p.isEmpty()) return emptyList()
-        return learned
+        val fromHistory = learned
             .filter { it.prev == p && it.count >= MIN_COUNT && it.next != p }
             .sortedWith(compareByDescending<LearnedBigram> { it.count }.thenByDescending { it.lastUsed })
             .map { it.next }
+        return (fromHistory + (STATIC_NEXT[p] ?: emptyList()))
             .distinct()
             .take(limit)
     }

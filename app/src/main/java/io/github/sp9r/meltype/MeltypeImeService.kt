@@ -632,6 +632,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        if (!restarting) predictPrevText = null
         isPasswordField = isPasswordInputType(attribute)
         isIncognitoField = isIncognito(attribute)
         isLoginLikeField = isLoginLike(attribute)
@@ -1356,8 +1357,9 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
         renderSnapshot(session.snapshot)
     }
 
-    private fun clearUndoCommit() {
-        predictPrevText = null
+    /** [keepPrev] keeps the previous-word memory so the next commit can be learned as a pair (typing a new word). */
+    private fun clearUndoCommit(keepPrev: Boolean = false) {
+        if (!keepPrev) predictPrevText = null
         lastUndoRawInput = null
         lastUndoCommittedText = null
         lastUndoDeletedText = null
@@ -1497,7 +1499,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             }
             return
         }
-        clearUndoCommit()
+        clearUndoCommit(keepPrev = true)
         val snap = session.appendChar(ch, getSurroundingTextBefore(), spatialHints)
         if (shouldLogEval()) {
             evalLogger.logTap(settings.activePromptId, ch, false, snap.previewText)
