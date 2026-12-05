@@ -16,6 +16,12 @@ object ImeHeightSpec {
     const val MIN_HEIGHT_SCALE = 0.65f
     const val MAX_HEIGHT_SCALE = 1.55f
 
+    /** 絵文字・顔文字を選ぶ間だけ、パネルをキーボードより高く開く倍率(v1.17.0)。 */
+    const val PICKER_HEIGHT_FACTOR = 1.6f
+
+    /** 高く開いたときも、画面の高さに対するIME全体の割合はこれを超えない。 */
+    const val PICKER_MAX_SCREEN_FRACTION = 0.62f
+
     enum class HeaderState {
         IDLE,
         COMPOSING,
@@ -54,10 +60,26 @@ object ImeHeightSpec {
         showNumberRow: Boolean,
         heightScale: Float,
         layer: LayerSpec = LayerSpec.QWERTY,
-        @Suppress("UNUSED_PARAMETER") bodyState: BodyState = BodyState.KEYBOARD
+        bodyState: BodyState = BodyState.KEYBOARD
     ): Int {
         val clampedScale = heightScale.coerceIn(MIN_HEIGHT_SCALE, MAX_HEIGHT_SCALE)
-        return (keyboardBaseHeightDp(showNumberRow, layer) * clampedScale).roundToInt()
+        val base = keyboardBaseHeightDp(showNumberRow, layer) * clampedScale
+        return (if (isPicker(bodyState)) base * PICKER_HEIGHT_FACTOR else base).roundToInt()
+    }
+
+    /** 高く開く(キーボードと高さが変わる)パネルか。それ以外はキーボードと同じ高さで切り替わる。 */
+    fun isPicker(bodyState: BodyState): Boolean =
+        bodyState == BodyState.EXPANDED_EMOJI || bodyState == BodyState.EXPANDED_KAOMOJI
+
+    /**
+     * 高く開くパネルの本体の高さ。画面が低い(横向き等)ときは、IME全体が画面の
+     * [PICKER_MAX_SCREEN_FRACTION]を超えないよう縮める。ただしキーボードより低くはしない。
+     */
+    fun pickerBodyHeightDp(showNumberRow: Boolean, heightScale: Float, screenHeightDp: Int): Int {
+        val keyboard = bodyHeightDp(showNumberRow, heightScale, LayerSpec.QWERTY, BodyState.KEYBOARD)
+        val wanted = bodyHeightDp(showNumberRow, heightScale, LayerSpec.QWERTY, BodyState.EXPANDED_EMOJI)
+        val cap = (screenHeightDp * PICKER_MAX_SCREEN_FRACTION).roundToInt() - TOP_BAR_HEIGHT_DP - DIVIDER_HEIGHT_DP
+        return wanted.coerceAtMost(cap).coerceAtLeast(keyboard)
     }
 
     fun headerHeightDp(@Suppress("UNUSED_PARAMETER") headerState: HeaderState = HeaderState.IDLE): Int =

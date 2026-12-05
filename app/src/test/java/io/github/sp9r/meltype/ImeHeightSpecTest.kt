@@ -49,7 +49,7 @@ class ImeHeightSpecTest {
 
                 for (layer in LayerSpec.entries) {
                     for (headerState in HeaderState.entries) {
-                        for (bodyState in BodyState.entries) {
+                        for (bodyState in BodyState.entries.filterNot { ImeHeightSpec.isPicker(it) }) {
                             val body = ImeHeightSpec.bodyHeightDp(showNumberRow, scale, layer, bodyState)
                             val total = ImeHeightSpec.totalHeightDp(showNumberRow, scale, layer, headerState, bodyState)
                             assertEquals(
@@ -67,6 +67,20 @@ class ImeHeightSpecTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun pickerPanelsOpenTallerButStayWithinScreen() {
+        val keyboard = ImeHeightSpec.bodyHeightDp(true, 1.0f)
+        val emoji = ImeHeightSpec.bodyHeightDp(true, 1.0f, LayerSpec.QWERTY, BodyState.EXPANDED_EMOJI)
+        val kaomoji = ImeHeightSpec.bodyHeightDp(true, 1.0f, LayerSpec.QWERTY, BodyState.EXPANDED_KAOMOJI)
+        assertEquals(397, emoji)
+        assertEquals(emoji, kaomoji)
+        // 縦向き(約915dp)では1.6倍そのまま、横向き(約412dp)ではキーボードの高さまで縮む
+        assertEquals(397, ImeHeightSpec.pickerBodyHeightDp(true, 1.0f, 915))
+        assertEquals(keyboard, ImeHeightSpec.pickerBodyHeightDp(true, 1.0f, 412))
+        val mid = ImeHeightSpec.pickerBodyHeightDp(true, 1.0f, 700)
+        assertEquals((700 * 0.62f).let { Math.round(it) } - 75, mid)
     }
 
     @Test

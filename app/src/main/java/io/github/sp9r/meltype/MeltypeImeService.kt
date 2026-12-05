@@ -2962,10 +2962,22 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
 
     private fun updateExpandedPanelHeight() {
         if (!::keyboardView.isInitialized || !::expandedPanel.isInitialized) return
-        val targetDp = ImeHeightSpec.bodyHeightDp(
-            showNumberRow = settings.showNumberRow,
-            heightScale = settings.keyboardHeightScale
-        )
+        // 絵文字・顔文字を選ぶ間だけ高く開いて、一度に多く見えるようにする(v1.17.0)
+        val picker = isExpandedPanelOpen && !isEmojiSearchActive &&
+            (expandedTab == ExpandedTab.EMOJI || expandedTab == ExpandedTab.KAOMOJI)
+        val targetDp = if (picker) {
+            val dm = resources.displayMetrics
+            ImeHeightSpec.pickerBodyHeightDp(
+                showNumberRow = settings.showNumberRow,
+                heightScale = settings.keyboardHeightScale,
+                screenHeightDp = (dm.heightPixels / dm.density).toInt()
+            )
+        } else {
+            ImeHeightSpec.bodyHeightDp(
+                showNumberRow = settings.showNumberRow,
+                heightScale = settings.keyboardHeightScale
+            )
+        }
         val targetPx = dp(targetDp)
         val lp = expandedPanel.layoutParams as LinearLayout.LayoutParams
         if (lp.height != targetPx) {
