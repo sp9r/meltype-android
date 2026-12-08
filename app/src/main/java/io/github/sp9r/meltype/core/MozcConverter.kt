@@ -102,10 +102,15 @@ class AndroidMozcConverter(
 ) : KanjiConverter {
 
     private val gate = Any()
-    private val cachedCandidates = LinkedHashMap<String, List<String>>()
-    private val cachedResults = LinkedHashMap<Triple<String, String?, Boolean>, SavedConversion>()
-    private val cachedSuggests = LinkedHashMap<Pair<String, String?>, List<String>>()
+    private val cachedCandidates = lruMap<String, List<String>>(512)
+    private val cachedResults = lruMap<Triple<String, String?, Boolean>, SavedConversion>(256)
+    private val cachedSuggests = lruMap<Pair<String, String?>, List<String>>(128)
     private var lastLearningMode: Boolean? = null
+
+    private fun <K, V> lruMap(maxEntries: Int): LinkedHashMap<K, V> =
+        object : LinkedHashMap<K, V>(maxEntries.coerceAtMost(64), 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > maxEntries
+        }
 
     private data class SavedConversion(
         val clauses: List<ConversionClause>,
@@ -125,7 +130,10 @@ class AndroidMozcConverter(
 
     override fun convertClauses(hiragana: String, context: String?): List<ConversionClause>? {
         if (hiragana.isEmpty()) return emptyList()
-        if (hiragana.length > 100 || hiragana.any { it.isISOControl() }) return null
+        if (hiragana.any { it.isISOControl() }) return null
+        if (hiragana.length > 100) {
+            return convertLongHiragana(hiragana, context)
+        }
 
         // If user dictionary or bundled phrase table has an exact full match, prioritize it cleanly
         val userDict = userDictProvider()
@@ -157,6 +165,29 @@ class AndroidMozcConverter(
                 ?: fallbackConvert(hiragana)
             return applySupplementalSpans(hiragana, base, context, depth = 0)
         }
+    }
+
+    private fun convertLongHiragana(hiragana: String, initialContext: String?): List<ConversionClause> {
+        val out = ArrayList<ConversionClause>()
+        val ctxBuf = StringBuilder(initialContext ?: "")
+        var offset = 0
+        while (offset < hiragana.length) {
+            val maxEnd = minOf(hiragana.length, offset + 80)
+            var splitEnd = maxEnd
+            if (maxEnd < hiragana.length) {
+                val punct = hiragana.lastIndexOfAny(charArrayOf('。', '、', '，', '.', ','), startIndex = maxEnd - 1)
+                if (punct > offset + 12) {
+                    splitEnd = punct + 1
+                }
+            }
+            val chunk = hiragana.substring(offset, splitEnd)
+            val chunkCtx = ctxBuf.toString().takeLast(40).ifEmpty { null }
+            val converted = convertClauses(chunk, chunkCtx) ?: listOf(ConversionClause(chunk, chunk))
+            out.addAll(converted)
+            for (c in converted) ctxBuf.append(c.text)
+            offset = splitEnd
+        }
+        return out
     }
 
     override fun isPinned(reading: String, text: String): Boolean {
@@ -212,7 +243,9 @@ class AndroidMozcConverter(
                 val suggestions = (extractCandidateWords(output) + fallbackSuggest(hiragana, limit))
                     .filter { it.isNotEmpty() && it != hiragana }
                     .distinct()
-                if (cachedSuggests.size >= 48) cachedSuggests.clear()
+                if (cachedSuggests.size >= 48) {
+                    // LRU eviction handles capacity automatically
+                }
                 cachedSuggests[key] = suggestions
                 suggestions.take(limit)
             } catch (_: Throwable) {
@@ -396,13 +429,11 @@ class AndroidMozcConverter(
         checkLearningMode()
         val key = Triple(hiragana, context, singleClause)
         cachedResults[key]?.let { saved ->
-            if (cachedCandidates.size >= 128) cachedCandidates.clear()
             cachedCandidates.putAll(saved.candidates)
             return saved.clauses
         }
 
         var session = 0L
-        if (cachedCandidates.size >= 128) cachedCandidates.clear()
         val localCandidates = LinkedHashMap<String, List<String>>()
 
         fun call(kind: Int, payload: ByteArray = ByteArray(0)): Proto {
@@ -449,7 +480,6 @@ class AndroidMozcConverter(
                 .filter { it.isNotEmpty() && it != hiragana }
                 .distinct()
             if (preSuggests.isNotEmpty()) {
-                if (cachedSuggests.size >= 48) cachedSuggests.clear()
                 cachedSuggests[hiragana to context] = preSuggests
             }
             var output = call(3, Proto.concat(Proto.blob(3, Proto.number(3, 4L)), surrounding)) // SPACE
@@ -487,7 +517,6 @@ class AndroidMozcConverter(
                 localCandidates[r] = mergedCands
             }
 
-            if (cachedResults.size >= 32) cachedResults.clear()
             cachedResults[key] = SavedConversion(finalClauses.toList(), LinkedHashMap(localCandidates))
             finalClauses
         } catch (_: Throwable) {

@@ -201,6 +201,10 @@ class RomajiTypoEngine(private val dictionaries: MeltypeDictionaries) {
      */
     fun firstUnreadableOffset(letters: String, final: Boolean): Int {
         val analysis = RomajiDetector.analyze(letters, strictForDetection = false)
+        return firstUnreadableOffset(letters, analysis, final)
+    }
+
+    private fun firstUnreadableOffset(letters: String, analysis: RomajiAnalysis, final: Boolean): Int {
         for (c in analysis.chunks) {
             if (c.rawRomaji.length == 1 && c.kana == c.rawRomaji && c.rawRomaji[0] in 'a'..'z') {
                 return c.romajiStart
@@ -210,6 +214,11 @@ class RomajiTypoEngine(private val dictionaries: MeltypeDictionaries) {
             return letters.length - analysis.pendingTail.length
         }
         return -1
+    }
+
+    private fun analyzeIfReadable(letters: String, final: Boolean): RomajiAnalysis? {
+        val analysis = RomajiDetector.analyze(letters, strictForDetection = false)
+        return if (firstUnreadableOffset(letters, analysis, final) < 0) analysis else null
     }
 
     /**
@@ -274,13 +283,13 @@ class RomajiTypoEngine(private val dictionaries: MeltypeDictionaries) {
             }
         }
 
-        val candidates = HashMap<String, Pair<Double, Int>>()
+        val candidates = HashMap<String, Triple<Double, Int, RomajiAnalysis>>()
         fun consider(fixed: String, editPos: Int, prior: Double) {
-            if (firstUnreadableOffset(fixed, final) >= 0) return
+            val candAnalysis = analyzeIfReadable(fixed, final) ?: return
             if (dictionaries.englishAllWords.contains(fixed)) return
             val existing = candidates[fixed]
             if (existing == null || prior < existing.first) {
-                candidates[fixed] = prior to editPos
+                candidates[fixed] = Triple(prior, editPos, candAnalysis)
             }
         }
 
@@ -328,8 +337,7 @@ class RomajiTypoEngine(private val dictionaries: MeltypeDictionaries) {
 
         val ranked = ArrayList<RomajiFix>(candidates.size)
         for ((candLetters, info) in candidates) {
-            val (prior, edit) = info
-            val analysis = RomajiDetector.analyze(candLetters, strictForDetection = false)
+            val (prior, edit, analysis) = info
             val kana = analysis.finalizedHiragana()
             if (kana.isEmpty() || !RomajiDetector.isHiraganaOnly(kana)) continue
 
@@ -402,7 +410,7 @@ class RomajiTypoEngine(private val dictionaries: MeltypeDictionaries) {
         spatialWeights: List<Map<Char, Float>> = emptyList()
     ): List<RomajiFix> {
         val lower = letters.lowercase()
-        if (lower.length < 4 || !lower.all { it in 'a'..'z' }) return emptyList()
+        if (lower.length < 4 || lower.length > 24 || !lower.all { it in 'a'..'z' }) return emptyList()
         if (dictionaries.englishAllWords.contains(lower) || dictionaries.properNounCanonical.containsKey(lower)) {
             return emptyList()
         }
@@ -415,8 +423,9 @@ class RomajiTypoEngine(private val dictionaries: MeltypeDictionaries) {
         val seenKana = HashSet<String>()
 
         fun tryCand(candLetters: String, prior: Double) {
-            if (candLetters == lower || firstUnreadableOffset(candLetters, final = true) >= 0) return
-            val kana = RomajiDetector.analyze(candLetters, strictForDetection = false).finalizedHiragana()
+            if (candLetters == lower) return
+            val candAnalysis = analyzeIfReadable(candLetters, final = true) ?: return
+            val kana = candAnalysis.finalizedHiragana()
             if (kana.length < 2 || !RomajiDetector.isHiraganaOnly(kana) || kana in seenKana) return
             val inVocab = kana in words
             val isCovered = inVocab || (!rawFullyKnown && isKnownReading(kana))
@@ -476,15 +485,16 @@ class RomajiTypoEngine(private val dictionaries: MeltypeDictionaries) {
         seenKana.add(currentHira)
 
         val limit = min(lower.length, spatialWeights.size)
-        for (i in 0 until limit) {
+        val startIdx = if (lower.length > 24) maxOf(0, limit - 12) else 0
+        for (i in startIdx until limit) {
             val weights = spatialWeights[i]
             if (weights.isEmpty()) continue
             val near = NEIGHBORS[lower[i]] ?: continue
             for ((n, weight) in weights) {
                 if (weight < 0.40f || n !in near) continue
                 val candLetters = lower.substring(0, i) + n + lower.substring(i + 1)
-                if (firstUnreadableOffset(candLetters, final = true) >= 0) continue
-                val kana = RomajiDetector.analyze(candLetters, strictForDetection = false).finalizedHiragana()
+                val candAnalysis = analyzeIfReadable(candLetters, final = true) ?: continue
+                val kana = candAnalysis.finalizedHiragana()
                 if (kana.length < 2 || !RomajiDetector.isHiraganaOnly(kana) || kana in seenKana) continue
                 val inVocab = kana in words
                 if (!inVocab && !isKnownReading(kana)) continue

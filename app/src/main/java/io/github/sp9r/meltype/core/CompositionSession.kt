@@ -1513,8 +1513,13 @@ class CompositionSession(
                                 (c.text == RomajiDetector.toKatakana(c.reading) || c.text == c.reading) &&
                                 dictionaries.misspellingExact.containsKey(RomajiDetector.toKatakana(c.reading))
                             val isLockedPrefixClause = usingCustomSplit && cIdx < (lockedLens?.size ?: 0)
-                            // Optional neural rerank: replaces Mozc's clause only when zenz is clearly more likely.
-                            val zenzBest = if (zenz != null && !isExactMisspelling && !isLockedPrefixClause &&
+                            // Optional neural rerank: limit to active tail or focused clauses so long sentences don't dispatch dozens of clauses per keystroke.
+                            val isLastSeg = (segIdx == segments.lastIndex)
+                            val approxClauseIdx = displayClauses.size
+                            val allowZenzForClause = (isLastSeg && cIdx >= (clauses.size - 2).coerceAtLeast(0)) ||
+                                (keepFocus && approxClauseIdx in (focusedClauseIdx - 1)..(focusedClauseIdx + 1)) ||
+                                (segments.size == 1 && clauses.size <= 3)
+                            val zenzBest = if (zenz != null && allowZenzForClause && !isExactMisspelling && !isLockedPrefixClause &&
                                 !converter.isPinned(c.reading, c.text)
                             ) zenz.lookup(zenzLeft.toString().ifEmpty { null }, c.reading, c.text, rawCands) else null
                             val preferredText = if (isExactMisspelling) misspellingCands.first() else (zenzBest ?: c.text)

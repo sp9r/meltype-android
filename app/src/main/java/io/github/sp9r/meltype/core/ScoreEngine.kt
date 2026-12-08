@@ -26,11 +26,40 @@ class ScoreEngine(
 ) {
     val typoEngine: RomajiTypoEngine = RomajiTypoEngine(dictionaries)
 
+    private data class SegmentCacheKey(
+        val input: String,
+        val overrides: List<Pair<IntRange, SegmentKind>>,
+        val typoEnabled: Boolean
+    )
+
+    private val segmentCache = object : LinkedHashMap<SegmentCacheKey, List<ScoredSegment>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SegmentCacheKey, List<ScoredSegment>>?): Boolean = size > 32
+    }
+
     fun segment(
         input: String,
         overrides: Map<IntRange, SegmentKind> = emptyMap()
     ): List<ScoredSegment> {
         if (input.isEmpty()) return emptyList()
+        val key = SegmentCacheKey(
+            input = input,
+            overrides = if (overrides.isEmpty()) emptyList() else overrides.entries.map { it.key to it.value },
+            typoEnabled = typoCorrectionEnabled()
+        )
+        synchronized(segmentCache) {
+            segmentCache[key]?.let { return it }
+        }
+        val computed = segmentInternal(input, overrides)
+        synchronized(segmentCache) {
+            segmentCache[key] = computed
+        }
+        return computed
+    }
+
+    private fun segmentInternal(
+        input: String,
+        overrides: Map<IntRange, SegmentKind>
+    ): List<ScoredSegment> {
 
         // 1. Check whole-input English sentence heuristic when spaces exist
         if (input.contains(' ') && isLikelyEnglishSentence(input) && overrides.isEmpty()) {
@@ -392,6 +421,19 @@ class ScoreEngine(
         // words out of it ("hour", "matte", "happy"). Only a few brand words that are
         // themselves readable romaji may still be embedded (e.g. "youtubewomiru").
         val wholeRunReadable = isJapaneseFirstRun(run, lowerRun, endedByDelimiter, touchesLongVowel)
+        val mixedCaseSpans = findMixedCaseProperNounSpans(run, lowerRun)
+        if (wholeRunReadable && mixedCaseSpans.isEmpty() && READABLE_EMBEDDED_BRANDS.none { lowerRun.contains(it) }) {
+            val analysis = RomajiDetector.analyze(lowerRun, strictForDetection = false)
+            return listOf(
+                ScoredSegment(
+                    kind = SegmentKind.JAPANESE,
+                    raw = run,
+                    startIndex = baseOffset,
+                    endIndex = baseOffset + n,
+                    hiragana = analysis.displayKanaOrTail
+                )
+            )
+        }
 
         val dp = Array<Choice?>(n + 1) { null }
         dp[0] = Choice(0.0, -1, SegmentKind.JAPANESE)
@@ -402,9 +444,10 @@ class ScoreEngine(
             for (j in (i + 1)..maxEnd) {
                 val sub = lowerRun.substring(i, j)
                 val isAtEnd = (j == n)
+                val cutsMixed = cutsMixedCaseSpan(mixedCaseSpans, i, j)
 
                 // Option A: JAPANESE segment (keep clean intra-DP free of mid-syllable typo mutations)
-                val jpEval = if (cutsMixedCaseProperNoun(run, i, j)) {
+                val jpEval = if (cutsMixed) {
                     null
                 } else {
                     scoreJapaneseSpan(
@@ -432,7 +475,7 @@ class ScoreEngine(
                 // Option B: ENGLISH segment (avoid 1-char splits unless invalid romaji like q/l/v/x at boundary)
                 val enScore = if (wholeRunReadable && sub !in READABLE_EMBEDDED_BRANDS) {
                     null
-                } else if (cutsMixedCaseProperNoun(run, i, j)) {
+                } else if (cutsMixed) {
                     null
                 } else {
                     scoreEnglishSpan(sub, run.substring(i, j), prevIdx = i, nextPos = j, totalLen = n, fullRun = lowerRun, fullOriginalRun = run)
@@ -1074,28 +1117,55 @@ class ScoreEngine(
     }
 
     /**
-     * Prevents splitting a known mixed-case proper noun (e.g. iPhone, GitHub, macOS) across a
-     * lowercase/uppercase boundary inside [fullOriginalRun].
+     * Precomputes mixed-case proper noun spans (e.g. iPhone, GitHub, macOS) in [fullOriginalRun]
+     * in O(N) when no uppercase/lowercase mix exists and bounded O(N * 32) otherwise.
      */
-    private fun cutsMixedCaseProperNoun(fullOriginalRun: String, start: Int, end: Int): Boolean {
+    private fun findMixedCaseProperNounSpans(fullOriginalRun: String, fullLower: String): List<IntRange> {
         val len = fullOriginalRun.length
-        if (len < 3 || (start == 0 && end == len)) return false
-        val fullLower = fullOriginalRun.lowercase()
+        if (len < 3) return emptyList()
+        var hasUpper = false
+        var hasLower = false
+        for (idx in 0 until len) {
+            val ch = fullOriginalRun[idx]
+            if (ch.isUpperCase()) hasUpper = true
+            else if (ch.isLowerCase()) hasLower = true
+            if (hasUpper && hasLower) break
+        }
+        if (!hasUpper || !hasLower) return emptyList()
+
+        val spans = ArrayList<IntRange>(4)
         for (mStart in 0 until len) {
             if (!fullOriginalRun[mStart].isLetter()) continue
-            for (mEnd in (mStart + 2)..len) {
-                if (mStart == start && mEnd == end) continue
+            val maxEnd = minOf(len, mStart + 32)
+            for (mEnd in (mStart + 2)..maxEnd) {
                 val origSlice = fullOriginalRun.substring(mStart, mEnd)
-                val hasInternalUpper = (1 until origSlice.length).any { origSlice[it].isUpperCase() } &&
-                    origSlice.any { it.isLowerCase() }
-                if (!hasInternalUpper) continue
+                var sliceInternalUpper = false
+                var sliceLower = false
+                for (k in origSlice.indices) {
+                    val c = origSlice[k]
+                    if (k > 0 && c.isUpperCase()) sliceInternalUpper = true
+                    if (c.isLowerCase()) sliceLower = true
+                    if (sliceInternalUpper && sliceLower) break
+                }
+                if (!sliceInternalUpper || !sliceLower) continue
                 val canon = dictionaries.properNounCanonical[fullLower.substring(mStart, mEnd)] ?: continue
                 if (canon == origSlice) {
-                    val cutsStart = start > mStart && start < mEnd
-                    val cutsEnd = end > mStart && end < mEnd
-                    if (cutsStart || cutsEnd) return true
+                    spans.add(mStart until mEnd)
                 }
             }
+        }
+        return spans
+    }
+
+    private fun cutsMixedCaseSpan(spans: List<IntRange>, start: Int, end: Int): Boolean {
+        if (spans.isEmpty()) return false
+        for (span in spans) {
+            val mStart = span.first
+            val mEnd = span.last + 1
+            if (mStart == start && mEnd == end) continue
+            val cutsStart = start > mStart && start < mEnd
+            val cutsEnd = end > mStart && end < mEnd
+            if (cutsStart || cutsEnd) return true
         }
         return false
     }
