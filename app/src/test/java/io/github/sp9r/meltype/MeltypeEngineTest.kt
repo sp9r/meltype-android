@@ -1,6 +1,7 @@
 package io.github.sp9r.meltype
 
 import io.github.sp9r.meltype.core.AndroidMozcConverter
+import io.github.sp9r.meltype.core.AtomicFileStore
 import io.github.sp9r.meltype.core.CandidateKind
 import io.github.sp9r.meltype.core.ClipboardImageStore
 import io.github.sp9r.meltype.core.CompositionSession
@@ -31,6 +32,7 @@ import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
 import java.io.File
+import java.util.Calendar
 
 class MeltypeEngineTest {
 
@@ -1964,7 +1966,7 @@ class MeltypeEngineTest {
 
         // 4. Mozc suggest integrates into latter half of candidate bar as PHRASE
         val suggests = mockConverter.suggest("よろしくお")
-        assertEquals(listOf("よろしくお願いします", "よろしくお願いいたします"), suggests)
+        assertEquals(listOf("よろしくお願いします", "よろしくお願いいたします", "どうぞよろしくお願いします"), suggests)
 
         val sugSess = CompositionSession(dictionaries, scoreEngine, mockConverter)
         for (c in "yoroshikuo") sugSess.appendChar(c)
@@ -2025,5 +2027,144 @@ class MeltypeEngineTest {
             val idx = texts.indexOf(word)
             assertTrue("$word should be offered within the first 8 chips: $texts", idx in 0..7)
         }
+    }
+
+    @Test
+    fun mergedUpstreamDictionariesPreserveCustomVocabAndLoadNewDomains() {
+        assertEquals("洗濯", dictionaries.priorityCandidates["せんたく"]?.firstOrNull())
+        assertEquals("乾燥", dictionaries.priorityCandidates["かんそう"]?.firstOrNull())
+        assertEquals("ヒドい", dictionaries.priorityCandidates["ひどい"]?.firstOrNull())
+        assertEquals("ツラい", dictionaries.priorityCandidates["つらい"]?.firstOrNull())
+        assertEquals("キリが", dictionaries.priorityCandidates["きりが"]?.firstOrNull())
+        assertEquals("ガチ", dictionaries.priorityCandidates["がち"]?.firstOrNull())
+        assertEquals("TP-Link", dictionaries.properNounCanonical["tp-link"])
+        assertEquals("LE SSERAFIM", dictionaries.priorityBrandCandidates["るせらふぃむ"]?.firstOrNull())
+        assertTrue(dictionaries.extraCandidates["でんじき"]?.contains("電磁気") == true)
+        assertTrue(dictionaries.lookupDomain("あるふぁ").contains("α"))
+        assertTrue(dictionaries.chemicalElements["すいそ"]?.contains("H") == true)
+        assertTrue(dictionaries.counterReadings.contains("ぷんご"))
+        assertTrue(dictionaries.greetingEntries.any { it.phrase == "おはようございます" })
+        assertTrue(dictionaries.mathFunctionWords.containsAll(listOf("sin", "cos", "tan")))
+        assertFalse(File("app/src/main/assets/dictionaries/english-words.txt").exists())
+        assertFalse(File("app/src/main/assets/dictionaries/readings-rare.txt").exists())
+    }
+
+    @Test
+    fun uppercaseZNoArrowAndKanaFollowedByZlFix2013And2725() {
+        val converter = AndroidMozcConverter(dictionaries)
+        val s1 = CompositionSession(dictionaries, scoreEngine, converter)
+        for (ch in "Zjiku") s1.appendChar(ch)
+        assertEquals(listOf(SegmentKind.ENGLISH, SegmentKind.JAPANESE), scoreEngine.segment("Zjiku").map { it.kind })
+        assertEquals("Z", s1.snapshot.clauses[0].text)
+        assertTrue(s1.snapshot.clauses.getOrNull(1)?.candidates?.any { it.contains("軸") } == true ||
+            s1.snapshot.clauses.getOrNull(1)?.reading == "じく")
+
+        val s2 = CompositionSession(dictionaries, scoreEngine, converter)
+        for (ch in "kanz") s2.appendChar(ch)
+        s2.tryZSymbol('l')
+        assertEquals("かん→", s2.snapshot.clauses.joinToString("") { it.reading })
+    }
+
+    @Test
+    fun mixedCaseProperNounsShortEnglishMathAndKatakanaGloss() {
+        assertEquals(listOf(SegmentKind.ENGLISH), scoreEngine.segment("iPhone").map { it.kind })
+        assertEquals(listOf(SegmentKind.ENGLISH), scoreEngine.segment("GitHub").map { it.kind })
+        assertEquals(listOf(SegmentKind.ENGLISH), scoreEngine.segment("git").map { it.kind })
+        assertEquals(listOf(SegmentKind.JAPANESE), scoreEngine.segment("tobe").map { it.kind })
+        for (expr in listOf("sin(30)", "cos(0)", "tan(45)")) {
+            val segs = scoreEngine.segment(expr)
+            assertEquals(SegmentKind.ENGLISH, segs.first().kind)
+            assertTrue(segs.drop(1).all { it.kind == SegmentKind.LITERAL })
+            assertEquals(expr, segs.joinToString("") { it.raw })
+        }
+        val converter = AndroidMozcConverter(dictionaries)
+        val sess = CompositionSession(dictionaries, scoreEngine, converter)
+        for (ch in "linux") sess.appendChar(ch)
+        assertTrue(sess.snapshot.candidates.any { it.text == "リナックス" })
+    }
+
+    @Test
+    fun closingBracketMatchesUnclosedOpener() {
+        assertEquals("」", UtilityConverter.bracketCandidates("]", "テスト「中身").first())
+        assertEquals("）", UtilityConverter.bracketCandidates(")", "（かっこ").first())
+        assertEquals("』", UtilityConverter.bracketCandidates("」", "『二重").first())
+        assertEquals("]", UtilityConverter.bracketCandidates("]", "閉じなし").first())
+
+        val converter = AndroidMozcConverter(dictionaries)
+        val sess = CompositionSession(dictionaries, scoreEngine, converter)
+        sess.appendChar(']', surroundingContext = "あ「い")
+        assertEquals("」", sess.snapshot.candidates.first().text)
+    }
+
+    @Test
+    fun relativeDatesErasColorsTimestampsUuidsAndPowers() {
+        val fixedNow = Calendar.getInstance().apply {
+            set(2026, Calendar.MAY, 10, 14, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.time
+        assertTrue(UtilityConverter.relativeDateAndClockCandidates("3にちご", fixedNow).contains("2026/05/13"))
+        assertTrue(UtilityConverter.relativeDateAndClockCandidates("3にちまえ", fixedNow).contains("2026/05/07"))
+        assertTrue(UtilityConverter.relativeDateAndClockCandidates("2しゅうかんご", fixedNow).contains("2026/05/24"))
+        assertTrue(UtilityConverter.relativeDateAndClockCandidates("らいしゅうのきんようび", fixedNow).contains("2026/05/15"))
+        assertTrue(UtilityConverter.relativeDateAndClockCandidates("30ぷんご", fixedNow).contains("15:00"))
+        assertTrue(UtilityConverter.relativeDateAndClockCandidates("2じかんご", fixedNow).contains("16:30"))
+
+        assertTrue(UtilityConverter.eraCandidates("2026ねん", fixedNow).contains("令和8年"))
+        assertTrue(UtilityConverter.eraCandidates("れいわ8ねん", fixedNow).contains("2026年"))
+
+        assertTrue(UtilityConverter.evaluateFunction("hex(255,0,128)").contains("#ff0080"))
+        assertTrue(UtilityConverter.evaluateFunction("rgb(#ff0080)").contains("rgb(255, 0, 128)"))
+        assertTrue(UtilityConverter.evaluateFunction("hsl(#ff0000)").any { it.startsWith("hsl(0,") })
+        assertTrue(UtilityConverter.evaluateFunction("unix(1700000000)", fixedNow).any { it.contains("2023-") })
+        assertTrue(UtilityConverter.evaluateFunction("iso(1700000000)", fixedNow).any { it.contains("T") })
+        assertTrue(UtilityConverter.evaluateFunction("epoch(now)", fixedNow).any { it.all { ch -> ch.isDigit() } })
+        val uuids = UtilityConverter.evaluateFunction("uuid()", fixedNow)
+        assertTrue(uuids.any { it.length == 36 && it[14] == '4' })
+        assertTrue(uuids.any { it.length == 36 && it[14] == '7' })
+        assertEquals("1024", UtilityConverter.evaluateCalculator("2^10="))
+        assertEquals("1024", UtilityConverter.evaluateCalculator("2**10="))
+
+        val converter = AndroidMozcConverter(dictionaries)
+        val sess = CompositionSession(dictionaries, scoreEngine, converter)
+        for (ch in "3nichigo") sess.appendChar(ch)
+        assertTrue(sess.snapshot.candidates.any { it.kind == CandidateKind.PHRASE && it.subtitle == "ユーティリティ" })
+    }
+
+    @Test
+    fun realtimeKeigoToggleProposesKeigoAndPreservesOriginal() {
+        val converter = AndroidMozcConverter(dictionaries)
+        var keigoOn = false
+        val sess = CompositionSession(dictionaries, scoreEngine, converter, realtimeKeigoEnabled = { keigoOn })
+        for (ch in "iku") sess.appendChar(ch)
+        val orig = sess.snapshot.clauses.first().text
+        assertFalse(sess.snapshot.clauses.first().candidates.contains("伺います"))
+
+        keigoOn = true
+        val sess2 = CompositionSession(dictionaries, scoreEngine, converter, realtimeKeigoEnabled = { keigoOn })
+        for (ch in "iku") sess2.appendChar(ch)
+        val cands = sess2.snapshot.clauses.first().candidates
+        assertTrue(
+            "Expected keigo candidate for iku: $cands",
+            cands.contains("伺います") || cands.contains("いらっしゃいます") || cands.contains("参ります")
+        )
+        assertTrue("Original conversion must remain in candidates: $cands", cands.contains(orig))
+    }
+
+    @Test
+    fun atomicFileStoreProtectsAgainstEmptyOverwriteAndCorruptPayload() {
+        val dir = File("build/tmp/atomic_store_test").apply { deleteRecursively(); mkdirs() }
+        val target = File(dir, "sample.json")
+        assertTrue(AtomicFileStore.writeAtomic(target, "[{\"reading\":\"あ\",\"word\":\"亜\"}]", allowEmptyOverwrite = false))
+        assertFalse(AtomicFileStore.writeAtomic(target, "[]", allowEmptyOverwrite = false))
+        val read1 = AtomicFileStore.readWithBackup(target) { if (it.startsWith("[")) it else null }
+        assertTrue(read1 is AtomicFileStore.ReadResult.Ok)
+        assertTrue((read1 as AtomicFileStore.ReadResult.Ok).value.contains("亜"))
+
+        assertTrue(AtomicFileStore.writeAtomic(target, "[{\"reading\":\"い\",\"word\":\"胃\"}]", allowEmptyOverwrite = false))
+        target.writeText("{corrupt", Charsets.UTF_8)
+        val read2 = AtomicFileStore.readWithBackup(target) { if (it.trim().startsWith("[")) it else null }
+        assertTrue(read2 is AtomicFileStore.ReadResult.Ok && read2.fromBackup)
+        assertTrue(File(dir, "sample.json.broken").isFile)
+        dir.deleteRecursively()
     }
 }

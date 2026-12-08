@@ -283,6 +283,17 @@ class AndroidMozcConverter(
                 }
             }
         }
+        if (out.size < limit && hiragana.length >= 2) {
+            for (g in dict.greetingEntries) {
+                if (g.reading.length > hiragana.length &&
+                    g.reading.startsWith(hiragana) &&
+                    hiragana.startsWith(g.start)
+                ) {
+                    out.add(g.phrase)
+                    if (out.size >= limit) break
+                }
+            }
+        }
         return out.toList().take(limit)
     }
 
@@ -344,6 +355,7 @@ class AndroidMozcConverter(
         out.addAll(extras)
         out.add(reading)
         out.add(RomajiDetector.toKatakana(reading))
+        dictionaries?.lookupDomain(reading)?.let { out.addAll(it) }
         dictionaries?.emojiCandidates?.get(reading)?.let { out.addAll(it) }
         return out.toList()
     }

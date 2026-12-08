@@ -68,6 +68,7 @@ import io.github.sp9r.meltype.core.MozcRuntime
 import io.github.sp9r.meltype.core.NextWordPredictor
 import io.github.sp9r.meltype.core.PhraseSuggester
 import io.github.sp9r.meltype.core.ScoreEngine
+import io.github.sp9r.meltype.core.UtilityConverter
 import io.github.sp9r.meltype.glide.GlideCandidate
 import io.github.sp9r.meltype.glide.GlideDecoder
 import io.github.sp9r.meltype.glide.KeyLayoutGeometry
@@ -205,7 +206,15 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             userDictProvider = { settings.getUserDictionary().associate { it.reading to it.word } },
             canLearn = { settings.learningEnabled }
         )
-        zenzEngine = ZenzEngine(this) { settings.zenzEnabled && !isPasswordField }
+        zenzEngine = ZenzEngine(
+            context = this,
+            enabled = { settings.zenzEnabled && !isPasswordField },
+            isKnownEnglish = { w ->
+                dictionaries.englishAllWords.contains(w) ||
+                    dictionaries.englishReadableWords.contains(w) ||
+                    dictionaries.properNounCanonical.containsKey(w)
+            }
+        )
         zenzEngine.onUpdated = {
             pillHandler.post {
                 if (::session.isInitialized && !session.isEmpty) {
@@ -229,6 +238,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
                 )
             },
             zenz = zenzEngine,
+            realtimeKeigoEnabled = { settings.realtimeKeigoEnabled },
             onCommitted = { reading, text ->
                 if (settings.learningEnabled && settings.phraseSuggestEnabled && !isPasswordField && !isIncognitoField) {
                     settings.recordCommittedPhrase(reading, text)
@@ -1542,7 +1552,10 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             ch !in 'a'..'z' &&
             ch !in 'A'..'Z' &&
             !ch.isDigit() &&
-            ch != '/'
+            ch != '/' &&
+            !(UtilityConverter.isBracketChar(ch) &&
+                UtilityConverter.bracketCandidates(ch.toString(), getSurroundingTextBefore())
+                    .firstOrNull()?.let { it != ch.toString() } == true)
         if (isPureStandaloneSymbol) {
             clearUndoCommit()
             currentInputConnection?.commitText(ch.toString(), 1)
@@ -2114,7 +2127,9 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             val text = session.takePhrase(item)
             currentInputConnection?.commitText(text, 1)
             recordUndoCommit(rawBefore, text)
-            if (settings.learningEnabled && !isPasswordField && !isIncognitoField) settings.recordCommittedPhrase(readingBefore, text)
+            if (settings.learningEnabled && !isPasswordField && !isIncognitoField && item.subtitle != "ユーティリティ") {
+                settings.recordCommittedPhrase(readingBefore, text)
+            }
             closeExpandedPanel()
             renderSnapshot(session.snapshot)
             return

@@ -57,4 +57,30 @@ class ZenzRerankTest {
         assertNull(ZenzRerank.pick("橋", mapOf("橋" to Double.NaN, "端" to 0.0), 1.0))
         assertEquals("箸", ZenzRerank.pick("橋", mapOf("橋" to -9.0, "端" to -4.0, "箸" to -1.0), 3.0))
     }
+
+    @Test
+    fun zenzGuardsRejectSymbolDropUntypedKanaAndUnknownEnglish() {
+        val known: (String) -> Boolean = { it in setOf("google", "github", "meltype") }
+        // Keeps symbols
+        assertTrue(ZenzRerank.keepsSymbols("なに?", "何?"))
+        assertTrue(ZenzRerank.keepsSymbols("なに?", "何？"))
+        assertFalse(ZenzRerank.keepsSymbols("なに?", "何"))
+        // Untyped reading completion / hallucination
+        assertTrue(ZenzRerank.isPlausibleReadingAlignment("はしをわたる", "橋を渡る"))
+        assertFalse(ZenzRerank.isPlausibleReadingAlignment("てすと", "テストです"))
+        assertFalse(ZenzRerank.isPlausibleReadingAlignment("しゅうちゅう", "集中する"))
+        // Unknown ASCII words vs known / literally typed
+        assertTrue(ZenzRerank.hasOnlyKnownEnglish("ぐーぐる", "Google", known))
+        assertFalse(ZenzRerank.hasOnlyKnownEnglish("ぜい", "Zei", known))
+        assertFalse(ZenzRerank.hasOnlyKnownEnglish("かげある", "cageal", known))
+        assertTrue(ZenzRerank.hasOnlyKnownEnglish("abc", "ABC", known))
+
+        val filtered = ZenzRerank.selectCandidates(
+            base = "テスト",
+            candidates = listOf("テストです", "Zei", "てすと"),
+            reading = "てすと",
+            isKnownEnglish = known
+        )
+        assertEquals(listOf("テスト", "てすと"), filtered)
+    }
 }

@@ -115,6 +115,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var selfTestLogView: TextView
     private lateinit var userDictContainer: LinearLayout
     private lateinit var userPhraseContainer: LinearLayout
+    private var editingUserDictEntry: UserDictEntry? = null
     private var editingPhraseText: String? = null
 
     private var cPage = 0
@@ -1269,6 +1270,10 @@ class MainActivity : AppCompatActivity() {
             settings.phraseSuggestEnabled = it
         }
         switchCard.addView(hairline())
+        addSwitchRow(switchCard, "リアルタイム敬語変換", "変換中の文節から丁寧語・尊敬語・謙譲語を提案する（元の表現も候補に残る）", settings.realtimeKeigoEnabled) {
+            settings.realtimeKeigoEnabled = it
+        }
+        switchCard.addView(hairline())
         addSwitchRow(switchCard, "数字段（1〜0）を常時表示", "最上段に1〜0列を固定（3段グライド領域と分離）", settings.showNumberRow) {
             settings.showNumberRow = it
             blueprintView.showNumberRow = it
@@ -1352,26 +1357,50 @@ class MainActivity : AppCompatActivity() {
             background = boxBg(cSurfaceSubtle, cBorder, 5)
             layoutParams = LinearLayout.LayoutParams(0, dp(36), 1.2f).apply { marginEnd = dp(6) }
         }
-        val addDictBtn = makeCompactChip("+ 登録", filled = true) {
+        userDictContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        lateinit var addDictBtn: TextView
+        lateinit var cancelDictBtn: TextView
+        fun syncDictEditButtons() {
+            val editing = editingUserDictEntry != null
+            addDictBtn.text = if (editing) "✓ 保存" else "＋ 登録"
+            cancelDictBtn.visibility = if (editing) View.VISIBLE else View.GONE
+        }
+        addDictBtn = makeCompactChip("＋ 登録", filled = true) {
             val r = readingInput.text.toString().trim()
             val w = wordInput.text.toString().trim()
             if (r.isNotEmpty() && w.isNotEmpty()) {
-                settings.addUserDictEntry(r, w)
+                val editing = editingUserDictEntry
+                if (editing != null) {
+                    settings.updateUserDictEntry(editing.reading, editing.word, r, w)
+                } else {
+                    settings.addUserDictEntry(r, w)
+                }
+                editingUserDictEntry = null
                 readingInput.setText("")
                 wordInput.setText("")
-                renderUserDictList()
+                syncDictEditButtons()
+                renderUserDictList(readingInput, wordInput, ::syncDictEditButtons)
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(dp(64), dp(36))
+            layoutParams = LinearLayout.LayoutParams(dp(72), dp(36))
+        }
+        cancelDictBtn = makeCompactChip("✕ 取消", filled = false) {
+            editingUserDictEntry = null
+            readingInput.setText("")
+            wordInput.setText("")
+            syncDictEditButtons()
+        }.apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(68), dp(36)).apply { marginStart = dp(6) }
         }
         addRow.addView(readingInput)
         addRow.addView(wordInput)
         addRow.addView(addDictBtn)
+        addRow.addView(cancelDictBtn)
         dictCard.addView(addRow)
 
-        userDictContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         dictCard.addView(userDictContainer)
-        renderUserDictList()
+        renderUserDictList(readingInput, wordInput, ::syncDictEditButtons)
         pane.addView(dictCard)
 
         // 1b. User phrases (mail address, phone number, greetings) offered while typing
@@ -2219,7 +2248,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderUserDictList() {
+    private fun renderUserDictList(
+        readingInput: EditText? = null,
+        wordInput: EditText? = null,
+        onEditModeChanged: (() -> Unit)? = null
+    ) {
         userDictContainer.removeAllViews()
         val entries = settings.getUserDictionary()
         if (entries.isEmpty()) {
@@ -2255,13 +2288,30 @@ class MainActivity : AppCompatActivity() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 setTextColor(cMuted)
             })
-            val delBtn = makeCompactChip("削除", filled = false) {
-                settings.removeUserDictEntry(entry.reading, entry.word)
-                renderUserDictList()
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(dp(60), dp(30))
-            }
             row.addView(labelCol)
+            if (readingInput != null && wordInput != null) {
+                val editBtn = makeCompactChip("✎ 編集", filled = false) {
+                    editingUserDictEntry = entry
+                    readingInput.setText(entry.reading)
+                    wordInput.setText(entry.word)
+                    onEditModeChanged?.invoke()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(64), dp(30)).apply { marginEnd = dp(6) }
+                }
+                row.addView(editBtn)
+            }
+            val delBtn = makeCompactChip("✕ 削除", filled = false) {
+                if (editingUserDictEntry == entry) {
+                    editingUserDictEntry = null
+                    readingInput?.setText("")
+                    wordInput?.setText("")
+                    onEditModeChanged?.invoke()
+                }
+                settings.removeUserDictEntry(entry.reading, entry.word)
+                renderUserDictList(readingInput, wordInput, onEditModeChanged)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(dp(64), dp(30))
+            }
             row.addView(delBtn)
             userDictContainer.addView(row)
         }

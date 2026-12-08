@@ -63,6 +63,12 @@ data class PhraseEntry(
     val clauses: List<ConversionClause>
 )
 
+data class GreetingEntry(
+    val reading: String,
+    val phrase: String,
+    val start: String
+)
+
 data class SupplementalSpan(
     val start: Int,
     val end: Int,
@@ -87,7 +93,10 @@ class MeltypeDictionaries(source: DictionarySource) {
     val englishReadableWords: SortedWordList
     val englishCommonWords: Set<String>
     val englishTechAndAcronymWords: Set<String>
+    val mathFunctionWords: Set<String>
+    val englishBoundPrefixes: Set<String>
     val glideBrandLoanwords: Set<String>
+    val englishToKatakana: Map<String, List<String>>
     val countryWords: Set<String>
     val countryWordList: SortedWordList
     val englishGlossFreq: Map<String, Int>
@@ -95,11 +104,15 @@ class MeltypeDictionaries(source: DictionarySource) {
     val japaneseCanonicalWords: List<String>
     val japaneseOriginEnglishWords: Set<String>
     val japaneseNameReadings: Set<String>
+    val counterReadings: Set<String>
     val properNounCanonical: Map<String, String>
     val kanaToBrandsAndLoanwords: Map<String, List<String>>
     val priorityBrandCandidates: Map<String, List<String>>
     val phraseEntries: Map<String, PhraseEntry>
     val readingToPhrases: Map<String, String>
+    val greetingEntries: List<GreetingEntry>
+    val chemicalElements: Map<String, List<String>>
+    val keigoConverter: KeigoConverter
     val extraCandidates: Map<String, List<String>>
     /** candidates.txt entries marked with a leading `!`: shown before the engine's own first candidate. */
     val priorityCandidates: Map<String, List<String>>
@@ -113,6 +126,7 @@ class MeltypeDictionaries(source: DictionarySource) {
     val readingWithTags: List<Pair<String, List<String>>>
     val commonLatinWordsForGlide: List<String>
     val loadedFileCount: Int
+    private val domainRawMap: Map<String, String>
     private val supplementalByPrefix2: Map<String, List<SupplementalIndexEntry>>
 
     init {
@@ -129,23 +143,31 @@ class MeltypeDictionaries(source: DictionarySource) {
         val jpOrigin = HashSet<String>()
         val engCommon = HashSet<String>()
         val engTechOrAcronym = HashSet<String>()
+        val mathFuncs = HashSet<String>()
         var inJpOrigin = false
         var inTechOrAcronym = false
+        var inMathFunctions = false
         for (rawLine in readLines("english.txt")) {
             if (rawLine.startsWith("# ---")) {
                 inJpOrigin = rawLine.contains("日本語由来")
                 inTechOrAcronym = rawLine.contains("技術用語") ||
                     rawLine.contains("略語・ゲームの名前") ||
                     rawLine.contains("テスターのチャット")
+                inMathFunctions = rawLine.contains("数式の関数")
                 continue
             }
             val line = stripHashComment(rawLine)
             if (line.isEmpty()) {
                 if (inJpOrigin) inJpOrigin = false
+                if (inMathFunctions) inMathFunctions = false
                 continue
             }
             for (tok in line.splitWhitespace()) {
                 val lower = tok.lowercase()
+                if (inMathFunctions) {
+                    mathFuncs.add(lower)
+                    continue
+                }
                 engFocused.add(lower)
                 if (inJpOrigin) {
                     jpOrigin.add(lower)
@@ -159,6 +181,18 @@ class MeltypeDictionaries(source: DictionarySource) {
         japaneseOriginEnglishWords = jpOrigin
         englishCommonWords = engCommon
         englishTechAndAcronymWords = engTechOrAcronym
+        mathFunctionWords = mathFuncs
+
+        // 1b. english-prefixes.txt (bound English prefixes like kilo, omni, cyber)
+        val prefixSet = HashSet<String>()
+        for (rawLine in readLines("english-prefixes.txt")) {
+            val line = stripHashComment(rawLine)
+            for (tok in line.splitWhitespace()) {
+                val lower = tok.lowercase()
+                if (lower.isNotEmpty()) prefixSet.add(lower)
+            }
+        }
+        englishBoundPrefixes = prefixSet
 
         // 2. propernouns.txt (case-preserved; tab-delimited lines allow multi-word canonicals)
         val properMap = LinkedHashMap<String, String>()
@@ -256,6 +290,7 @@ class MeltypeDictionaries(source: DictionarySource) {
         val latinCandMap = LinkedHashMap<String, MutableList<String>>()
         val brandOnlyMap = LinkedHashMap<String, MutableList<String>>()
         val glideBrands = LinkedHashSet<String>()
+        val enToKata = LinkedHashMap<String, MutableList<String>>()
         for (file in listOf("brands.txt", "loanwords.txt")) {
             val isBrandsFile = (file == "brands.txt")
             for (rawLine in readLines(file)) {
@@ -268,12 +303,18 @@ class MeltypeDictionaries(source: DictionarySource) {
                 }
                 if (parts.size >= 2) {
                     val reading = parts[0]
+                    val readingKata = RomajiDetector.toKatakana(reading)
                     val list = latinCandMap.getOrPut(reading) { ArrayList() }
                     val brandList = if (isBrandsFile) brandOnlyMap.getOrPut(reading) { ArrayList() } else null
                     for (idx in 1 until parts.size) {
                         val w = parts[idx]
                         if (w !in list) list.add(w)
                         if (brandList != null && w !in brandList) brandList.add(w)
+                        if (w.any { it in 'a'..'z' || it in 'A'..'Z' } && readingKata.isNotEmpty()) {
+                            val enKey = w.lowercase()
+                            val kList = enToKata.getOrPut(enKey) { ArrayList(2) }
+                            if (readingKata !in kList) kList.add(readingKata)
+                        }
                         val cleanAlpha = w.lowercase().filterNot { it in "-.'/" }
                         if (cleanAlpha.all { it in 'a'..'z' } && cleanAlpha.length >= 2) {
                             glideBrands.add(cleanAlpha)
@@ -284,16 +325,17 @@ class MeltypeDictionaries(source: DictionarySource) {
         }
         kanaToBrandsAndLoanwords = latinCandMap
         priorityBrandCandidates = brandOnlyMap
+        englishToKatakana = enToKata
 
-        // 7. phrases.txt ([^]reading1|reading2\tsurface1|surface2)
+        // 7. phrases.txt ([^]reading1|reading2\tsurface1|surface2[\tpos])
         val phraseEntryMap = LinkedHashMap<String, PhraseEntry>()
         val phraseMap = LinkedHashMap<String, String>()
         for (rawLine in readLines("phrases.txt")) {
             if (rawLine.isBlank() || rawLine.lstripStartsWithHash()) continue
-            val tab = rawLine.indexOf('\t')
-            if (tab > 0) {
-                var rRaw = rawLine.substring(0, tab).trim()
-                val wRaw = rawLine.substring(tab + 1).trim()
+            val cols = rawLine.split('\t')
+            if (cols.size >= 2) {
+                var rRaw = cols[0].trim()
+                val wRaw = cols[1].trim()
                 if (rRaw.isEmpty() || wRaw.isEmpty()) continue
                 val headOnly = rRaw.startsWith('^')
                 if (headOnly) rRaw = rRaw.substring(1)
@@ -319,6 +361,74 @@ class MeltypeDictionaries(source: DictionarySource) {
         }
         phraseEntries = phraseEntryMap
         readingToPhrases = phraseMap
+
+        // 7b. greetings.txt (reading\tphrase\tstartReading)
+        val greetings = ArrayList<GreetingEntry>()
+        for (rawLine in readLines("greetings.txt")) {
+            if (rawLine.isBlank() || rawLine.lstripStartsWithHash()) continue
+            val parts = rawLine.trimEnd('\r').split('\t')
+            if (parts.size >= 3 && parts[0].isNotEmpty() && parts[1].isNotEmpty() && parts[2].isNotEmpty()) {
+                greetings.add(GreetingEntry(parts[0], parts[1], parts[2]))
+            }
+        }
+        greetingEntries = greetings
+
+        // 7c. chemical-elements.txt (reading\tsymbol\tatomicWeight)
+        val elemMap = LinkedHashMap<String, List<String>>()
+        for (rawLine in readLines("chemical-elements.txt")) {
+            if (rawLine.isBlank() || rawLine.lstripStartsWithHash()) continue
+            val parts = rawLine.trimEnd('\r').split('\t')
+            if (parts.size >= 3 && parts[0].isNotEmpty() && parts[1].isNotEmpty()) {
+                val r = parts[0].trim()
+                val sym = parts[1].trim()
+                val weight = parts[2].trim()
+                elemMap[r] = if (weight == "-") listOf(sym) else listOf(sym, "$sym (AW=$weight)")
+            }
+        }
+        chemicalElements = elemMap
+
+        // 7d. counters.txt (counter readings after digits)
+        val counterSet = HashSet<String>(2048)
+        for (rawLine in readLines("counters.txt")) {
+            if (rawLine.isBlank() || rawLine.lstripStartsWithHash()) continue
+            val c = rawLine.trim()
+            if (c.isNotEmpty()) counterSet.add(c)
+        }
+        counterReadings = counterSet
+
+        // 7e. Domain dictionaries (placed after standard candidates, compact \t-joined storage)
+        val domMap = HashMap<String, String>(20480)
+        for (domFile in DOMAIN_DICTIONARY_FILES) {
+            for (rawLine in readLines(domFile)) {
+                if (rawLine.isBlank() || rawLine.lstripStartsWithHash()) continue
+                val tab = rawLine.indexOf('\t')
+                if (tab <= 0 || tab + 1 >= rawLine.length) continue
+                val reading = rawLine.substring(0, tab).trim()
+                val rest = rawLine.substring(tab + 1).trim()
+                if (reading.isEmpty() || rest.isEmpty()) continue
+                val existing = domMap[reading]
+                if (existing == null) {
+                    domMap[reading] = rest
+                } else {
+                    val seen = existing.split('\t').toMutableList()
+                    var changed = false
+                    for (item in rest.split('\t')) {
+                        val t = item.trim()
+                        if (t.isNotEmpty() && t !in seen) {
+                            seen.add(t)
+                            changed = true
+                        }
+                    }
+                    if (changed) domMap[reading] = seen.joinToString("\t")
+                }
+            }
+        }
+        domainRawMap = domMap
+
+        // 7f. keigo.txt (real-time keigo conversion rules)
+        val keigoText = source.readText("keigo.txt")
+        if (keigoText != null) count++
+        keigoConverter = KeigoConverter(keigoText)
 
         // 8. candidates.txt (reading cand1 cand2 ..., tab-delimited when multi-word)
         val candMap = LinkedHashMap<String, MutableList<String>>()
@@ -659,7 +769,39 @@ class MeltypeDictionaries(source: DictionarySource) {
     fun isJapaneseNameReading(kana: String): Boolean =
         kana.isNotEmpty() && japaneseNameReadings.contains(withoutLongVowels(kana))
 
+    /**
+     * Looks up domain dictionary candidates (IT, stations, Greek letters, laws, proper nouns, medical)
+     * for [reading], matching either the full reading or stem + particle/copula suffix.
+     */
+    fun lookupDomain(reading: String): List<String> {
+        if (reading.isEmpty() || domainRawMap.isEmpty()) return emptyList()
+        for (len in reading.length downTo 1) {
+            if (len == 1 && reading.length > 1) break
+            val suffix = reading.substring(len)
+            if (suffix !in DOMAIN_ENDINGS) continue
+            val raw = domainRawMap[reading.substring(0, len)] ?: continue
+            val items = raw.split('\t').map { it.trim() }.filter { it.isNotEmpty() }
+            if (items.isNotEmpty()) {
+                return if (suffix.isEmpty()) items else items.map { it + suffix }
+            }
+        }
+        return emptyList()
+    }
+
     companion object {
+        private val DOMAIN_DICTIONARY_FILES = listOf(
+            "domain-greek-letters.txt",
+            "domain-it.txt",
+            "domain-stations.txt",
+            "domain-laws.txt",
+            "domain-propernouns.txt",
+            "domain-medical.txt"
+        )
+
+        private val DOMAIN_ENDINGS = setOf(
+            "", "を", "が", "は", "に", "で", "と", "も", "へ", "の",
+            "や", "な", "だ", "です", "から", "まで", "より", "って", "とか", "さ", "ね", "よ"
+        )
         /** Strips long-vowel trailing う/お after お-row and う after う-row (さとう -> さと, ゆうき -> ゆき). */
         fun withoutLongVowels(kana: String): String {
             val sb = StringBuilder(kana.length)

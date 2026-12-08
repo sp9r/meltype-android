@@ -80,7 +80,9 @@ class CompositionSession(
     /** Called with (reading, committed text) when a whole composition is committed; used for phrase learning. */
     private val onCommitted: (reading: String, text: String) -> Unit = { _, _ -> },
     /** Optional neural rerank (zenz); null or a hook that answers null keeps Mozc's order. */
-    private val zenz: ZenzHook? = null
+    private val zenz: ZenzHook? = null,
+    /** Real-time keigo conversion toggle (default false). */
+    private val realtimeKeigoEnabled: () -> Boolean = { false }
 ) {
     private val buffer = StringBuilder()
     private val bufferSpatialHints = ArrayList<Map<Char, Float>>()
@@ -425,7 +427,7 @@ class CompositionSession(
         val pos = caretRaw ?: buffer.length
         if (pos <= 0 || buffer[pos - 1] != 'z') return null
         val zIdx = pos - 1
-        if (overrides.keys.any { zIdx in it }) return null
+        if (overrides.entries.any { (r, k) -> zIdx in r && k != SegmentKind.JAPANESE }) return null
         var s = zIdx
         while (s > 0 && buffer[s - 1] in 'a'..'z') s--
         while (s > 0 && buffer[s - 1] in 'A'..'Z') s--
@@ -1252,6 +1254,11 @@ class CompositionSession(
                         cands.add(hiraVersion)
                         cands.add(kataVersion)
                     }
+                    dictionaries.englishToKatakana[lower]?.let { kataList ->
+                        for (k in kataList) {
+                            if (k.isNotEmpty()) cands.add(k)
+                        }
+                    }
                     val tempKey = "$segIdx:0:${seg.raw}:${seg.raw}"
                     val chosen = selectedClauseTextByKey[tempKey] ?: cands.first()
                     displayClauses.add(
@@ -1273,16 +1280,26 @@ class CompositionSession(
                     if (canon != null && canon != seg.raw) {
                         cands.add(canon)
                     }
-                    val calc = UtilityConverter.evaluateCalculator(seg.raw)
-                    if (calc != null && seg.raw.endsWith("=")) {
-                        cands.add(calc)
+                    val bracketCands = UtilityConverter.bracketCandidates(seg.raw, segContext)
+                    val fnCands = if (bracketCands.isEmpty()) UtilityConverter.evaluateFunction(seg.raw) else emptyList()
+                    if (bracketCands.isNotEmpty()) {
+                        cands.addAll(bracketCands)
+                        cands.add(seg.raw)
+                    } else if (fnCands.isNotEmpty()) {
+                        cands.addAll(fnCands)
                         cands.add(seg.raw)
                     } else {
-                        cands.add(seg.raw)
-                        if (calc != null) cands.add(calc)
+                        val calc = UtilityConverter.evaluateCalculator(seg.raw)
+                        if (calc != null && seg.raw.endsWith("=")) {
+                            cands.add(calc)
+                            cands.add(seg.raw)
+                        } else {
+                            cands.add(seg.raw)
+                            if (calc != null) cands.add(calc)
+                        }
+                        cands.addAll(UtilityConverter.numericCandidates(seg.raw))
+                        cands.addAll(UtilityConverter.punctuationCandidates(seg.raw))
                     }
-                    cands.addAll(UtilityConverter.numericCandidates(seg.raw))
-                    cands.addAll(UtilityConverter.punctuationCandidates(seg.raw))
                     val tempKey = "$segIdx:0:${seg.raw}:${seg.raw}"
                     val chosen = selectedClauseTextByKey[tempKey] ?: cands.first()
                     displayClauses.add(
@@ -1487,7 +1504,7 @@ class CompositionSession(
                             val clauseOffset = readingCursor
                             readingCursor += c.reading.length
                             val rawCands = converter.candidates(c.reading)
-                            val utilCands = UtilityConverter.utilityCandidates(c.reading, seg.raw)
+                            val utilCands = UtilityConverter.utilityCandidates(c.reading, seg.raw, dictionaries)
                             val misspellingCands = if (useTypoFix) dictionaries.resolveMisspelling(c.reading) else emptyList()
                             val clauseRom = if (clauses.size == 1) effectiveRaw else (GlideDecoder.kanaToRomaji(c.reading) ?: effectiveRaw)
                             val kata = RomajiDetector.toKatakana(c.reading)
@@ -1522,6 +1539,7 @@ class CompositionSession(
                                     misspellingCands +
                                     typoList +
                                     listOf(preferredText, c.text, c.reading, kata, halfKata) +
+                                    dictionaries.lookupDomain(c.reading) +
                                     rawFbList +
                                     listOf(clauseRom)
                                 )
@@ -1561,6 +1579,67 @@ class CompositionSession(
             }
             for (k in segClauseStart until displayClauses.size) {
                 segContextBuf.append(displayClauses[k].text)
+            }
+        }
+
+        if (realtimeKeigoEnabled() && !kanaRevert && !explicitEditing && displayClauses.any { !it.isEnglish }) {
+            val keigoInputs = displayClauses.map { KeigoInputClause(it.reading, it.text, it.isEnglish) }
+            val rewrites = dictionaries.keigoConverter.propose(keigoInputs, surroundingContext)
+            if (rewrites.isNotEmpty()) {
+                val byStart = rewrites.associateBy { it.start }
+                val updated = ArrayList<DisplayClause>(displayClauses.size)
+                var idx = 0
+                while (idx < displayClauses.size) {
+                    val rw = byStart[idx]
+                    if (rw != null && rw.start + rw.count <= displayClauses.size) {
+                        if (rw.count == 1) {
+                            val old = displayClauses[idx]
+                            val key = clauseKey(old)
+                            val mergedCands = (rw.candidates + old.candidates).distinct()
+                            val chosen = selectedClauseTextByKey[key] ?: rw.candidates.firstOrNull() ?: old.text
+                            updated.add(old.copy(text = chosen, candidates = mergedCands))
+                            idx += 1
+                            continue
+                        } else {
+                            val slice = displayClauses.subList(rw.start, rw.start + rw.count)
+                            val canMerge = slice.none { c ->
+                                selectedClauseTextByKey.containsKey(clauseKey(c)) ||
+                                    customClauseSplits.containsKey(c.segmentIndex)
+                            }
+                            if (canMerge) {
+                                val firstSeg = slice.first().segmentIndex
+                                val firstOffset = slice.first().readingOffset
+                                val sameSeg = slice.all { it.segmentIndex == firstSeg }
+                                val mergedRaw = if (sameSeg) slice.first().raw else slice.joinToString("") { it.raw }
+                                val mergedReading = slice.joinToString("") { it.reading }
+                                val origCombined = slice.joinToString("") { it.text }
+                                val mergedKey = "$firstSeg:$firstOffset:$mergedRaw:$mergedReading"
+                                val mergedCands = (
+                                    rw.candidates +
+                                        listOf(origCombined, mergedReading, RomajiDetector.toKatakana(mergedReading))
+                                    ).distinct()
+                                val chosen = selectedClauseTextByKey[mergedKey] ?: rw.candidates.firstOrNull() ?: origCombined
+                                updated.add(
+                                    DisplayClause(
+                                        segmentIndex = firstSeg,
+                                        raw = mergedRaw,
+                                        reading = mergedReading,
+                                        text = chosen,
+                                        isEnglish = false,
+                                        candidates = mergedCands,
+                                        readingOffset = firstOffset
+                                    )
+                                )
+                                idx += rw.count
+                                continue
+                            }
+                        }
+                    }
+                    updated.add(displayClauses[idx])
+                    idx += 1
+                }
+                displayClauses.clear()
+                displayClauses.addAll(updated)
             }
         }
 
@@ -1700,6 +1779,25 @@ class CompositionSession(
                     minOf(1, barCandidates.size),
                     CandidateItem(text = typed, subtitle = "英字そのまま", kind = CandidateKind.CONVERSION, targetClauseIndex = focusedClauseIdx)
                 )
+            }
+        }
+
+        // Multi-clause relative date / era conversions (e.g. 3にちご, 30ぷんご, 2026ねん, れいわ8ねん).
+        if (!kanaRevert && displayClauses.size >= 2 &&
+            displayClauses.all { !it.isEnglish || it.raw.all { ch -> ch.isDigit() } }
+        ) {
+            val combinedReading = displayClauses.joinToString("") { if (it.isEnglish) it.raw else it.reading }
+            val multiUtil = UtilityConverter.utilityCandidates(combinedReading, raw, dictionaries)
+            if (multiUtil.isNotEmpty()) {
+                var insertAt = minOf(1, barCandidates.size)
+                for (u in multiUtil) {
+                    if (barCandidates.none { it.text == u }) {
+                        barCandidates.add(
+                            insertAt++,
+                            CandidateItem(text = u, subtitle = "ユーティリティ", kind = CandidateKind.PHRASE)
+                        )
+                    }
+                }
             }
         }
 

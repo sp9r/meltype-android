@@ -1,6 +1,7 @@
 package io.github.sp9r.meltype
 
 import android.content.Context
+import io.github.sp9r.meltype.core.AtomicFileStore
 import io.github.sp9r.meltype.core.ClipTextEntry
 import io.github.sp9r.meltype.core.ClipboardHistory
 import android.content.SharedPreferences
@@ -10,7 +11,9 @@ import io.github.sp9r.meltype.core.LearnedBigram
 import io.github.sp9r.meltype.core.LearnedPhrase
 import io.github.sp9r.meltype.core.NextWordPredictor
 import io.github.sp9r.meltype.core.PhraseSuggester
+import io.github.sp9r.meltype.core.RomajiDetector
 import io.github.sp9r.meltype.core.UserPhrase
+import java.io.File
 
 enum class ThemeMode(val key: String, val labelJa: String) {
     SYSTEM("system", "システム連動"),
@@ -64,6 +67,7 @@ data class UserDictEntry(
 class MeltypeSettings(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val dataDir = File(context.applicationContext.filesDir, "data")
 
     var glideEnabled: Boolean
         get() = prefs.getBoolean(KEY_GLIDE_ENABLED, true)
@@ -169,6 +173,11 @@ class MeltypeSettings(context: Context) {
         get() = prefs.getBoolean(KEY_ZENZ, false)
         set(value) = prefs.edit().putBoolean(KEY_ZENZ, value).apply()
 
+    /** Real-time keigo conversion in Japanese clauses (off by default). */
+    var realtimeKeigoEnabled: Boolean
+        get() = prefs.getBoolean(KEY_REALTIME_KEIGO, false)
+        set(value) = prefs.edit().putBoolean(KEY_REALTIME_KEIGO, value).apply()
+
     /** Local usage log (commits, candidate picks, language switches) to find what to improve. */
     var usageLoggingEnabled: Boolean
         get() = prefs.getBoolean(KEY_USAGE_LOGGING, true)
@@ -232,24 +241,25 @@ class MeltypeSettings(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_CLIPBOARD_HISTORY_ENABLED, value).apply()
 
     fun getClipboardEntries(): List<ClipTextEntry> {
-        val raw = prefs.getString(KEY_CLIPBOARD_ENTRIES, null)
-        if (raw == null) return readStringList(KEY_CLIPBOARD_HISTORY).map { ClipTextEntry(it, false) }
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
+        val arr = readAtomicJsonArrayOrNull(FILE_CLIPBOARD_ENTRIES, KEY_CLIPBOARD_ENTRIES)
+        if (arr != null) {
+            return buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val t = o.optString("t")
                     if (t.isNotEmpty()) add(ClipTextEntry(t, o.optBoolean("p", false)))
                 }
             }
-        }.getOrDefault(emptyList())
+        }
+        val legacyRaw = prefs.getString(KEY_CLIPBOARD_ENTRIES, null)
+        if (legacyRaw == null) return readStringList(KEY_CLIPBOARD_HISTORY).map { ClipTextEntry(it, false) }
+        return emptyList()
     }
 
     fun saveClipboardEntries(entries: List<ClipTextEntry>) {
         val arr = JSONArray()
-        for (e in entries) arr.put(org.json.JSONObject().put("t", e.text).put("p", e.pinned))
-        prefs.edit().putString(KEY_CLIPBOARD_ENTRIES, arr.toString()).apply()
+        for (e in entries) arr.put(JSONObject().put("t", e.text).put("p", e.pinned))
+        writeAtomicJsonArray(FILE_CLIPBOARD_ENTRIES, arr, allowEmptyOverwrite = true, legacyPrefsKey = KEY_CLIPBOARD_ENTRIES)
     }
 
     fun addClipboardItem(text: String) {
@@ -275,38 +285,91 @@ class MeltypeSettings(context: Context) {
         prefs.edit().putString(key, arr.toString()).apply()
     }
 
+    private enum class ArrayReadStatus { OK, MISSING, CORRUPT }
+
+    private data class ArrayRead(val status: ArrayReadStatus, val array: JSONArray?)
+
+    private fun readAtomicJsonArrayWithStatus(fileName: String, legacyPrefsKey: String): ArrayRead {
+        val file = File(dataDir, fileName)
+        return when (val res = AtomicFileStore.readWithBackup(file) { text -> runCatching { JSONArray(text) }.getOrNull() }) {
+            is AtomicFileStore.ReadResult.Ok -> ArrayRead(ArrayReadStatus.OK, res.value)
+            is AtomicFileStore.ReadResult.Corrupt -> ArrayRead(ArrayReadStatus.CORRUPT, null)
+            is AtomicFileStore.ReadResult.Missing -> {
+                val legacyRaw = prefs.getString(legacyPrefsKey, null) ?: return ArrayRead(ArrayReadStatus.MISSING, null)
+                val parsed = runCatching { JSONArray(legacyRaw) }.getOrNull()
+                    ?: return ArrayRead(ArrayReadStatus.CORRUPT, null)
+                AtomicFileStore.writeAtomic(file, parsed.toString(), allowEmptyOverwrite = true)
+                ArrayRead(ArrayReadStatus.OK, parsed)
+            }
+        }
+    }
+
+    private fun readAtomicJsonArrayOrNull(fileName: String, legacyPrefsKey: String): JSONArray? =
+        readAtomicJsonArrayWithStatus(fileName, legacyPrefsKey).array
+
+    private fun writeAtomicJsonArray(
+        fileName: String,
+        arr: JSONArray,
+        allowEmptyOverwrite: Boolean,
+        legacyPrefsKey: String? = null
+    ) {
+        val json = arr.toString()
+        val ok = AtomicFileStore.writeAtomic(File(dataDir, fileName), json, allowEmptyOverwrite = allowEmptyOverwrite)
+        if (ok && legacyPrefsKey != null && (arr.length() > 0 || allowEmptyOverwrite)) {
+            prefs.edit().putString(legacyPrefsKey, json).apply()
+        }
+    }
+
     fun getUserDictionary(): List<UserDictEntry> {
-        val raw = prefs.getString(KEY_USER_DICT, null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val reading = obj.optString("reading").trim()
-                    val word = obj.optString("word").trim()
-                    if (reading.isNotEmpty() && word.isNotEmpty()) {
-                        add(UserDictEntry(reading, word))
-                    }
+        val arr = readAtomicJsonArrayOrNull(FILE_USER_DICT, KEY_USER_DICT) ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val reading = obj.optString("reading").trim()
+                val word = obj.optString("word").trim()
+                if (reading.isNotEmpty() && word.isNotEmpty()) {
+                    add(UserDictEntry(reading, word))
                 }
             }
-        }.getOrDefault(emptyList())
+        }
     }
 
     fun addUserDictEntry(reading: String, word: String) {
-        val r = reading.trim()
+        val r = RomajiDetector.toHiragana(reading.trim())
         val w = word.trim()
         if (r.isEmpty() || w.isEmpty()) return
+        val read = readAtomicJsonArrayWithStatus(FILE_USER_DICT, KEY_USER_DICT)
+        if (read.status == ArrayReadStatus.CORRUPT) return
         val current = getUserDictionary().filterNot { it.reading == r && it.word == w }.toMutableList()
         current.add(0, UserDictEntry(r, w))
-        saveUserDict(current)
+        saveUserDict(current, allowEmptyOverwrite = false)
+    }
+
+    fun updateUserDictEntry(oldReading: String, oldWord: String, newReading: String, newWord: String) {
+        val r = RomajiDetector.toHiragana(newReading.trim())
+        val w = newWord.trim()
+        if (r.isEmpty() || w.isEmpty()) return
+        val read = readAtomicJsonArrayWithStatus(FILE_USER_DICT, KEY_USER_DICT)
+        if (read.status == ArrayReadStatus.CORRUPT) return
+        val list = getUserDictionary()
+        val idx = list.indexOfFirst { it.reading == oldReading && it.word == oldWord }
+        if (idx < 0) {
+            addUserDictEntry(r, w)
+            return
+        }
+        val next = list.toMutableList()
+        next[idx] = UserDictEntry(r, w)
+        saveUserDict(next.distinctBy { it.reading to it.word }, allowEmptyOverwrite = false)
     }
 
     fun removeUserDictEntry(reading: String, word: String) {
+        val read = readAtomicJsonArrayWithStatus(FILE_USER_DICT, KEY_USER_DICT)
+        if (read.status == ArrayReadStatus.CORRUPT) return
         val current = getUserDictionary().filterNot { it.reading == reading && it.word == word }
-        saveUserDict(current)
+        saveUserDict(current, allowEmptyOverwrite = true)
     }
 
-    private fun saveUserDict(entries: List<UserDictEntry>) {
+    private fun saveUserDict(entries: List<UserDictEntry>, allowEmptyOverwrite: Boolean = false) {
         val arr = JSONArray()
         for (e in entries) {
             arr.put(JSONObject().apply {
@@ -314,67 +377,71 @@ class MeltypeSettings(context: Context) {
                 put("word", e.word)
             })
         }
-        prefs.edit().putString(KEY_USER_DICT, arr.toString()).apply()
+        writeAtomicJsonArray(FILE_USER_DICT, arr, allowEmptyOverwrite = allowEmptyOverwrite, legacyPrefsKey = KEY_USER_DICT)
     }
 
     fun getUserPhrases(): List<UserPhrase> {
-        val raw = prefs.getString(KEY_USER_PHRASES, null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val text = obj.optString("text")
-                    if (text.isNotEmpty()) add(UserPhrase(obj.optString("trigger").trim(), text))
-                }
+        val arr = readAtomicJsonArrayOrNull(FILE_USER_PHRASES, KEY_USER_PHRASES) ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val text = obj.optString("text")
+                if (text.isNotEmpty()) add(UserPhrase(obj.optString("trigger").trim(), text))
             }
-        }.getOrDefault(emptyList())
+        }
     }
 
     fun addUserPhrase(trigger: String, text: String) {
         val t = text.trim()
         if (t.isEmpty()) return
+        val read = readAtomicJsonArrayWithStatus(FILE_USER_PHRASES, KEY_USER_PHRASES)
+        if (read.status == ArrayReadStatus.CORRUPT) return
         val trig = trigger.trim()
         val next = listOf(UserPhrase(trig, t)) + getUserPhrases().filterNot { it.text == t }
-        saveUserPhrases(next)
+        saveUserPhrases(next, allowEmptyOverwrite = false)
     }
 
     /** Replaces the phrase whose text is [oldText] (edit); keeps its position. */
     fun updateUserPhrase(oldText: String, trigger: String, text: String) {
         val t = text.trim()
         if (t.isEmpty()) return
+        val read = readAtomicJsonArrayWithStatus(FILE_USER_PHRASES, KEY_USER_PHRASES)
+        if (read.status == ArrayReadStatus.CORRUPT) return
         val list = getUserPhrases()
         val idx = list.indexOfFirst { it.text == oldText }
         if (idx < 0) { addUserPhrase(trigger, t); return }
         val next = list.toMutableList()
         next[idx] = UserPhrase(trigger.trim(), t)
-        saveUserPhrases(next.distinctBy { it.text })
+        saveUserPhrases(next.distinctBy { it.text }, allowEmptyOverwrite = false)
     }
 
-    fun removeUserPhrase(text: String) = saveUserPhrases(getUserPhrases().filterNot { it.text == text })
+    fun removeUserPhrase(text: String) {
+        val read = readAtomicJsonArrayWithStatus(FILE_USER_PHRASES, KEY_USER_PHRASES)
+        if (read.status == ArrayReadStatus.CORRUPT) return
+        saveUserPhrases(getUserPhrases().filterNot { it.text == text }, allowEmptyOverwrite = true)
+    }
 
-    private fun saveUserPhrases(items: List<UserPhrase>) {
+    private fun saveUserPhrases(items: List<UserPhrase>, allowEmptyOverwrite: Boolean = false) {
         val arr = JSONArray()
         for (p in items) arr.put(JSONObject().apply { put("trigger", p.trigger); put("text", p.text) })
-        prefs.edit().putString(KEY_USER_PHRASES, arr.toString()).apply()
+        writeAtomicJsonArray(FILE_USER_PHRASES, arr, allowEmptyOverwrite = allowEmptyOverwrite, legacyPrefsKey = KEY_USER_PHRASES)
     }
 
     /** Commit history for phrase completion; stored on this device only. */
     fun getLearnedPhrases(): List<LearnedPhrase> {
-        val raw = prefs.getString(KEY_LEARNED_PHRASES, null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val text = o.optString("text")
-                    if (text.isNotEmpty()) add(LearnedPhrase(o.optString("reading"), text, o.optInt("count", 1), o.optLong("last", 0L)))
-                }
+        val arr = readAtomicJsonArrayOrNull(FILE_LEARNED_PHRASES, KEY_LEARNED_PHRASES) ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val text = o.optString("text")
+                if (text.isNotEmpty()) add(LearnedPhrase(o.optString("reading"), text, o.optInt("count", 1), o.optLong("last", 0L)))
             }
-        }.getOrDefault(emptyList())
+        }
     }
 
     fun recordCommittedPhrase(reading: String, text: String) {
+        val read = readAtomicJsonArrayWithStatus(FILE_LEARNED_PHRASES, KEY_LEARNED_PHRASES)
+        if (read.status == ArrayReadStatus.CORRUPT) return
         val cur = getLearnedPhrases()
         val next = PhraseSuggester.recordCommit(cur, reading, text, System.currentTimeMillis())
         if (next === cur) return
@@ -382,42 +449,53 @@ class MeltypeSettings(context: Context) {
         for (l in next) arr.put(JSONObject().apply {
             put("reading", l.reading); put("text", l.text); put("count", l.count); put("last", l.lastUsed)
         })
-        prefs.edit().putString(KEY_LEARNED_PHRASES, arr.toString()).apply()
+        writeAtomicJsonArray(FILE_LEARNED_PHRASES, arr, allowEmptyOverwrite = false, legacyPrefsKey = KEY_LEARNED_PHRASES)
     }
 
     /** Next-word history (what followed what); stored on this device only. */
     fun getLearnedBigrams(): List<LearnedBigram> {
-        val raw = prefs.getString(KEY_LEARNED_BIGRAMS, null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val prev = o.optString("p")
-                    val next = o.optString("n")
-                    if (prev.isNotEmpty() && next.isNotEmpty()) add(LearnedBigram(prev, next, o.optInt("c", 1), o.optLong("t", 0L)))
-                }
+        val arr = readAtomicJsonArrayOrNull(FILE_LEARNED_BIGRAMS, KEY_LEARNED_BIGRAMS) ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val prev = o.optString("p")
+                val next = o.optString("n")
+                if (prev.isNotEmpty() && next.isNotEmpty()) add(LearnedBigram(prev, next, o.optInt("c", 1), o.optLong("t", 0L)))
             }
-        }.getOrDefault(emptyList())
+        }
     }
 
     fun recordBigram(prev: String, next: String) {
+        val read = readAtomicJsonArrayWithStatus(FILE_LEARNED_BIGRAMS, KEY_LEARNED_BIGRAMS)
+        if (read.status == ArrayReadStatus.CORRUPT) return
         val cur = getLearnedBigrams()
         val updated = NextWordPredictor.record(cur, prev, next, System.currentTimeMillis())
         if (updated === cur) return
         val arr = JSONArray()
         for (b in updated) arr.put(JSONObject().apply { put("p", b.prev); put("n", b.next); put("c", b.count); put("t", b.lastUsed) })
-        prefs.edit().putString(KEY_LEARNED_BIGRAMS, arr.toString()).apply()
+        writeAtomicJsonArray(FILE_LEARNED_BIGRAMS, arr, allowEmptyOverwrite = false, legacyPrefsKey = KEY_LEARNED_BIGRAMS)
     }
 
-    fun clearLearnedBigrams() = prefs.edit().remove(KEY_LEARNED_BIGRAMS).apply()
+    fun clearLearnedBigrams() {
+        writeAtomicJsonArray(FILE_LEARNED_BIGRAMS, JSONArray(), allowEmptyOverwrite = true, legacyPrefsKey = KEY_LEARNED_BIGRAMS)
+        prefs.edit().remove(KEY_LEARNED_BIGRAMS).apply()
+    }
 
-    fun clearLearnedPhrases() = prefs.edit().remove(KEY_LEARNED_PHRASES).apply()
+    fun clearLearnedPhrases() {
+        writeAtomicJsonArray(FILE_LEARNED_PHRASES, JSONArray(), allowEmptyOverwrite = true, legacyPrefsKey = KEY_LEARNED_PHRASES)
+        prefs.edit().remove(KEY_LEARNED_PHRASES).apply()
+    }
 
     companion object {
         private const val KEY_ARROW_CARET = "arrow_keys_move_caret"
         private const val KEY_PREDICTION = "prediction_enabled"
         private const val KEY_ZENZ = "zenz_enabled"
+        private const val KEY_REALTIME_KEIGO = "realtime_keigo_enabled"
+        private const val FILE_USER_DICT = "user_dictionary.json"
+        private const val FILE_USER_PHRASES = "user_phrases.json"
+        private const val FILE_LEARNED_PHRASES = "learned_phrases.json"
+        private const val FILE_LEARNED_BIGRAMS = "learned_bigrams.json"
+        private const val FILE_CLIPBOARD_ENTRIES = "clipboard_entries.json"
         private const val KEY_LEARNED_BIGRAMS = "learned_bigrams"
         private const val KEY_PHRASE_SUGGEST = "phrase_suggest_enabled"
         private const val KEY_USER_PHRASES = "user_phrases"

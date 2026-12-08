@@ -27,7 +27,11 @@ interface ZenzHook {
  * The model is memory-mapped on first use, scored on a single background thread and released after a while without
  * use, so nothing is sent off the device and no network permission is needed. Every failure falls back to Mozc's order.
  */
-class ZenzEngine(context: Context, private val enabled: () -> Boolean) : ZenzHook {
+class ZenzEngine(
+    context: Context,
+    private val isKnownEnglish: (String) -> Boolean = { false },
+    private val enabled: () -> Boolean
+) : ZenzHook {
     private val appContext = context.applicationContext
     private val workDir = File(appContext.filesDir, "zenz")
     private val modelFile = File(workDir, "zenz.gguf")
@@ -69,7 +73,7 @@ class ZenzEngine(context: Context, private val enabled: () -> Boolean) : ZenzHoo
     override fun lookup(left: String?, reading: String, base: String, candidates: List<String>): String? {
         if (!enabled() || reading.length < ZenzRerank.MIN_READING_LENGTH) return null
         if (System.currentTimeMillis() < failedUntil) return null
-        val cands = ZenzRerank.selectCandidates(base, candidates)
+        val cands = ZenzRerank.selectCandidates(base, candidates, reading, isKnownEnglish)
         if (cands.size < 2 || cands[0] != base) return null
         val key = ZenzRerank.cacheKey(left, reading, base, cands)
         synchronized(cache) {

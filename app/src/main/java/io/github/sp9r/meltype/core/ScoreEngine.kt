@@ -109,6 +109,29 @@ class ScoreEngine(
                 continue
             }
 
+            // Utility function calls like hex(dadada), rgb(59,130,246), hsl(...), unix(...), iso(...), uuid()
+            val fnEnd = detectUtilityFunctionSpan(input, i, overrides)
+            if (fnEnd > i) {
+                out.add(ScoredSegment(SegmentKind.LITERAL, input.substring(i, fnEnd), i, fnEnd))
+                i = fnEnd
+                continue
+            }
+
+            // Math function names followed by '(' like sin(30), cos(x), tan(45)
+            val mathFnEnd = detectMathFunctionEnd(input, i, overrides)
+            if (mathFnEnd > i) {
+                out.add(
+                    ScoredSegment(
+                        kind = SegmentKind.ENGLISH,
+                        raw = input.substring(i, mathFnEnd),
+                        startIndex = i,
+                        endIndex = mathFnEnd
+                    )
+                )
+                i = mathFnEnd
+                continue
+            }
+
             // Model numbers / alphanumerics like RTX4090, iPhone16, M4, 16GB, 4K
             if (isAsciiAlpha(ch) || ch.isDigit()) {
                 val modelEnd = detectModelNumberSpan(input, i, overrides)
@@ -140,11 +163,24 @@ class ScoreEngine(
                     end++
                 }
                 val alphaRun = input.substring(i, end)
-                val followedByDelimiter = end < input.length && (input[end].isWhitespace() || input[end] in "。、.,!?！？")
+                val followedByDelimiter = end < input.length && (
+                    input[end].isWhitespace() ||
+                        input[end] in "。、.,!?！？" ||
+                        (!input[end].isLetterOrDigit() && input[end] !in charArrayOf('-', '\'', '&', '.', '/'))
+                    )
+                val precededByDigit = i > 0 && input[i - 1].isDigit()
                 // A romaji run touching "-" (ー) is usually part of a katakana word ("insuto-rushita", "repo-to").
                 val touchesLongVowel = (end < input.length && input[end] == '-') ||
                     (i >= 2 && input[i - 1] == '-' && isAsciiAlpha(input[i - 2]))
-                out.addAll(segmentAlphaRun(alphaRun, i, endedByDelimiter = followedByDelimiter, touchesLongVowel = touchesLongVowel))
+                out.addAll(
+                    segmentAlphaRun(
+                        run = alphaRun,
+                        baseOffset = i,
+                        endedByDelimiter = followedByDelimiter,
+                        touchesLongVowel = touchesLongVowel,
+                        precededByDigit = precededByDigit
+                    )
+                )
                 i = end
                 continue
             }
@@ -161,7 +197,7 @@ class ScoreEngine(
                 continue
             }
 
-            // Numbers, decimals, fractions, and math expressions (1.6, 1/3, 40, 128*16=)
+            // Numbers, decimals, fractions, powers, and math expressions (1.6, 1/3, 40, 2^10, 2**10, 128*16=)
             if (ch.isDigit()) {
                 var end = i + 1
                 while (end < input.length) {
@@ -173,11 +209,17 @@ class ScoreEngine(
                         !overrides.keys.any { it.first == end + 1 }
                     ) {
                         end++
-                    } else if (nc in charArrayOf('+', '-', '*', '/') && end + 1 < input.length && input[end + 1].isDigit() &&
+                    } else if (nc == '*' && end + 2 < input.length && input[end + 1] == '*' &&
+                        (input[end + 2].isDigit() || (input[end + 2] == '-' && end + 3 < input.length && input[end + 3].isDigit())) &&
+                        !overrides.keys.any { it.first == end + 1 || it.first == end + 2 }
+                    ) {
+                        end += 2
+                    } else if (nc in charArrayOf('+', '-', '*', '/', '^') && end + 1 < input.length &&
+                        (input[end + 1].isDigit() || (nc == '^' && input[end + 1] == '-' && end + 2 < input.length && input[end + 2].isDigit())) &&
                         !overrides.keys.any { it.first == end + 1 }
                     ) {
                         end++
-                    } else if (nc == '=' && input.substring(i, end).any { it in charArrayOf('+', '-', '*', '/') }) {
+                    } else if (nc == '=' && input.substring(i, end).any { it in charArrayOf('+', '-', '*', '/', '^') }) {
                         end++
                         break
                     } else {
@@ -189,10 +231,22 @@ class ScoreEngine(
                 continue
             }
 
+            // Brackets (isolate individually or as an empty pair so closing-bracket matching sees clean tokens)
+            if (UtilityConverter.isBracketChar(ch)) {
+                val end = if (i + 1 < input.length &&
+                    UtilityConverter.isBracketChar(input[i + 1]) &&
+                    UtilityConverter.bracketCandidates(input.substring(i, i + 2), null).isNotEmpty()
+                ) i + 2 else i + 1
+                out.add(ScoredSegment(SegmentKind.LITERAL, input.substring(i, end), i, end))
+                i = end
+                continue
+            }
+
             // Other punctuation, whitespace
             var end = i + 1
             while (end < input.length && !isAsciiAlpha(input[end]) && !isJapaneseScript(input[end]) &&
-                input[end] !in charArrayOf('/', '@', '$') && !input[end].isDigit()
+                input[end] !in charArrayOf('/', '@', '$') && !input[end].isDigit() &&
+                !UtilityConverter.isBracketChar(input[end])
             ) {
                 if (overrides.keys.any { it.first == end }) break
                 end++
@@ -284,7 +338,8 @@ class ScoreEngine(
         run: String,
         baseOffset: Int,
         endedByDelimiter: Boolean = false,
-        touchesLongVowel: Boolean = false
+        touchesLongVowel: Boolean = false,
+        precededByDigit: Boolean = false
     ): List<ScoredSegment> {
         val n = run.length
         if (n == 0) return emptyList()
@@ -349,15 +404,25 @@ class ScoreEngine(
                 val isAtEnd = (j == n)
 
                 // Option A: JAPANESE segment (keep clean intra-DP free of mid-syllable typo mutations)
-                val jpEval = scoreJapaneseSpan(
-                    sub = sub,
-                    allowPendingTail = isAtEnd && !endedByDelimiter,
-                    prevWasEnglish = (i > 0 && cur.kind == SegmentKind.ENGLISH),
-                    isAtEnd = isAtEnd
-                )
+                val jpEval = if (cutsMixedCaseProperNoun(run, i, j)) {
+                    null
+                } else {
+                    scoreJapaneseSpan(
+                        sub = sub,
+                        allowPendingTail = isAtEnd && !endedByDelimiter,
+                        prevWasEnglish = (i > 0 && cur.kind == SegmentKind.ENGLISH),
+                        isAtEnd = isAtEnd,
+                        finalizePendingN = endedByDelimiter && isAtEnd,
+                        precededByDigit = (i == 0 && precededByDigit)
+                    )
+                }
                 if (jpEval != null) {
                     val mergeBonus = if (i > 0 && cur.kind == SegmentKind.JAPANESE) -2.0 else 0.0
-                    val candidateScore = cur.score + jpEval.first + mergeBonus
+                    val boundPrefixPenalty = if (i > 0 && cur.kind == SegmentKind.ENGLISH &&
+                        lowerRun.substring(cur.prevIdx.coerceAtLeast(0), i) in dictionaries.englishBoundPrefixes &&
+                        !PARTICLES.any { sub.startsWith(it) }
+                    ) -4.0 else 0.0
+                    val candidateScore = cur.score + jpEval.first + mergeBonus + boundPrefixPenalty
                     val existing = dp[j]
                     if (existing == null || candidateScore > existing.score) {
                         dp[j] = Choice(candidateScore, i, SegmentKind.JAPANESE, jpEval.second)
@@ -366,6 +431,8 @@ class ScoreEngine(
 
                 // Option B: ENGLISH segment (avoid 1-char splits unless invalid romaji like q/l/v/x at boundary)
                 val enScore = if (wholeRunReadable && sub !in READABLE_EMBEDDED_BRANDS) {
+                    null
+                } else if (cutsMixedCaseProperNoun(run, i, j)) {
                     null
                 } else {
                     scoreEnglishSpan(sub, run.substring(i, j), prevIdx = i, nextPos = j, totalLen = n, fullRun = lowerRun, fullOriginalRun = run)
@@ -579,7 +646,9 @@ class ScoreEngine(
         prevWasEnglish: Boolean,
         allowTypoRecovery: Boolean = false,
         allowFinalTypoTrim: Boolean = false,
-        isAtEnd: Boolean = false
+        isAtEnd: Boolean = false,
+        finalizePendingN: Boolean = false,
+        precededByDigit: Boolean = false
     ): Pair<Double, String>? {
         var effectiveSub = sub
         var cRead = RomajiDetector.readCRow(sub)
@@ -598,21 +667,22 @@ class ScoreEngine(
             }
         }
 
+        val canFinalizeTrailingN = finalizePendingN && analysis.pendingTail == "n" && analysis.hiragana.isNotEmpty()
         if (!analysis.isStrictValid) return null
-        if (analysis.pendingTail.isNotEmpty() && !allowPendingTail) return null
+        if (analysis.pendingTail.isNotEmpty() && !allowPendingTail && !canFinalizeTrailingN) return null
         if (prevWasEnglish && analysis.hiragana.isEmpty()) return null
         // Never treat a bare 1-vowel tail at the end of an English word ("van" + "u", "cot" + "e") as Japanese.
         if (prevWasEnglish && isAtEnd && effectiveSub.length == 1 && effectiveSub[0].lowercaseChar() in charArrayOf('a', 'i', 'u', 'e', 'o')) {
             return null
         }
         // Never chop off a broken 1-kana incomplete tail right after an English word ("ill" + "いt")
-        if (prevWasEnglish && analysis.hiragana.length <= 1 && analysis.pendingTail.isNotEmpty() &&
+        if (prevWasEnglish && analysis.hiragana.length <= 1 && analysis.pendingTail.isNotEmpty() && !canFinalizeTrailingN &&
             !PARTICLES.any { effectiveSub.startsWith(it) }
         ) {
             return null
         }
 
-        val hira = analysis.displayKanaOrTail
+        val hira = if (canFinalizeTrailingN) analysis.finalizedHiragana() else analysis.displayKanaOrTail
         var score = effectiveSub.length * 1.15 - typoPenalty
 
         // Strong Japanese features boost
@@ -629,6 +699,16 @@ class ScoreEngine(
             score += 3.8
         } else if (typoPenalty > 0.0 && typoPenalty <= 0.3 && finalizedHira.length >= 2 && typoEngine.isKnownWord(finalizedHira)) {
             score += 3.0
+        }
+
+        // Counter reading immediately after digits (e.g., 30pungo -> 30 + ぷんご, 1ponn -> 1 + ぽん)
+        if (precededByDigit && finalizedHira.isNotEmpty() && dictionaries.counterReadings.isNotEmpty()) {
+            val counterMatched = (2..minOf(6, finalizedHira.length)).any { len ->
+                finalizedHira.substring(0, len) in dictionaries.counterReadings
+            } || finalizedHira in dictionaries.counterReadings
+            if (counterMatched) {
+                score += 4.5
+            }
         }
 
         // Particle transitions at boundaries (e.g. "kyouha", "dekensaku", "wotsuika")
@@ -712,12 +792,20 @@ class ScoreEngine(
         val isAllUpper = len >= 2 && originalSlice.all { it.isUpperCase() }
         val isTitleCase = len >= 2 && originalSlice[0].isUpperCase() && (1 until len).all { originalSlice[it].isLowerCase() }
 
-        // Single-char uppercase (e.g. Xnopost) or l/q/v/x fallback; never split a capitalized Japanese name at char 1.
+        // Single-char uppercase (e.g. Xnopost, Zjiku) or l/q/v/x fallback; never split a capitalized Japanese name or known English word at char 1.
         if (len == 1) {
             if (originalSlice[0].isUpperCase()) {
                 val nextLower = nextPos < totalLen && fullOriginalRun[nextPos].isLowerCase()
                 val nextParticle = nextPos < totalLen && PARTICLES.any { fullRun.startsWith(it, nextPos) }
                 if (!nextLower || nextParticle) return 2.5
+                val fullRom = RomajiDetector.analyze(fullRun, strictForDetection = true)
+                val fullValidRomaji = fullRom.isStrictValid && (fullRom.pendingTail.isEmpty() || fullRom.pendingTail == "n")
+                if (!fullValidRomaji && isJapanesePersonNameRun(fullOriginalRun, fullRun) < 0 &&
+                    !dictionaries.englishAllWords.contains(fullRun) &&
+                    !dictionaries.properNounCanonical.containsKey(fullRun)
+                ) {
+                    return 1.5
+                }
                 return null
             }
             return if (sub[0] in charArrayOf('l', 'q', 'v', 'x')) -1.5 else null
@@ -773,9 +861,12 @@ class ScoreEngine(
                     if (prevIdx > 0 && nextPos == totalLen && len <= 2 && !hasUppercase && !precededByParticle && sub !in SHORT_CLI_COMMANDS) {
                         return null
                     }
-                    // Fallback for unknown non-romaji token (e.g., 2-letter acronyms like ls before Japanese, or code identifier)
+                    // Fallback for unknown non-romaji token (e.g., 2-letter acronyms like ls before Japanese, or code identifier).
+                    // Never swallow a leading TitleCase 2-char prefix like "Zj" in "Zjiku" when the tail is readable Japanese.
+                    val isTitleCase2Prefix = len == 2 && nextPos < totalLen &&
+                        originalSlice[0].isUpperCase() && originalSlice[1].isLowerCase()
                     if (nextPos == totalLen || len >= 3 ||
-                        (len == 2 && typoEngine.firstUnreadableOffset(fullRun.substring(nextPos), final = true) < 0)
+                        (!isTitleCase2Prefix && len == 2 && typoEngine.firstUnreadableOffset(fullRun.substring(nextPos), final = true) < 0)
                     ) {
                         return len * 0.7 - (if (len == 2) 0.5 else 3.0)
                     }
@@ -789,6 +880,12 @@ class ScoreEngine(
         if (isJpOrigin && isPureStrictRomaji && !hasUppercase) {
             // Word like "sushi", "karaoke", "anime": favor Japanese unless surrounded by English context
             return 0.5
+        }
+
+        // Very short <= 2-char lowercase romaji-valid English words ("be", "on", "to", "in", "go")
+        // must never be carved out of a longer romaji/mixed run unless uppercase or CLI command.
+        if (len <= 2 && isPureStrictRomaji && !hasUppercase && sub !in SHORT_CLI_COMMANDS && (prevIdx > 0 || nextPos < totalLen)) {
+            return null
         }
 
         // Very short 2-char lowercase words inside runs should not carve up English/Japanese words
@@ -911,7 +1008,9 @@ class ScoreEngine(
             return -5.0
         }
 
-        if (hasUppercase) score += 4.0
+        if (hasUppercase) {
+            score += if (isProper && originalSlice == dictionaries.properNounCanonical[sub]) 6.0 else 4.0
+        }
 
         // Context boundary check: preceded by boundary/particle, followed by end/particle
         if (prevIdx > 0) {
@@ -933,6 +1032,72 @@ class ScoreEngine(
         }
 
         return score
+    }
+
+    private fun detectUtilityFunctionSpan(
+        input: String,
+        start: Int,
+        overrides: Map<IntRange, SegmentKind>
+    ): Int {
+        if (start > 0 && (isAsciiAlpha(input[start - 1]) || input[start - 1].isDigit())) return -1
+        var p = start
+        while (p < input.length && isAsciiAlpha(input[p])) p++
+        if (p == start || p >= input.length || input[p] != '(') return -1
+        val name = input.substring(start, p).lowercase()
+        val close = input.indexOf(')', p + 1)
+        if (close < 0) return -1
+        for (pos in start..close) {
+            if (overrides.keys.any { it.first == pos }) return -1
+        }
+        val args = input.substring(p + 1, close)
+        if ('\n' in args || '\r' in args) return -1
+        return if (UtilityConverter.isUtilityFunctionCall(name, args)) close + 1 else -1
+    }
+
+    private fun detectMathFunctionEnd(
+        input: String,
+        start: Int,
+        overrides: Map<IntRange, SegmentKind>
+    ): Int {
+        if (dictionaries.mathFunctionWords.isEmpty()) return -1
+        if (start > 0 && (isAsciiAlpha(input[start - 1]) || input[start - 1].isDigit())) return -1
+        if (!isAsciiAlpha(input[start])) return -1
+        var p = start + 1
+        while (p < input.length && isAsciiAlpha(input[p])) p++
+        if (p >= input.length || input[p] != '(') return -1
+        val name = input.substring(start, p).lowercase()
+        if (name !in dictionaries.mathFunctionWords) return -1
+        for (pos in (start + 1) until p) {
+            if (overrides.keys.any { it.first == pos }) return -1
+        }
+        return p
+    }
+
+    /**
+     * Prevents splitting a known mixed-case proper noun (e.g. iPhone, GitHub, macOS) across a
+     * lowercase/uppercase boundary inside [fullOriginalRun].
+     */
+    private fun cutsMixedCaseProperNoun(fullOriginalRun: String, start: Int, end: Int): Boolean {
+        val len = fullOriginalRun.length
+        if (len < 3 || (start == 0 && end == len)) return false
+        val fullLower = fullOriginalRun.lowercase()
+        for (mStart in 0 until len) {
+            if (!fullOriginalRun[mStart].isLetter()) continue
+            for (mEnd in (mStart + 2)..len) {
+                if (mStart == start && mEnd == end) continue
+                val origSlice = fullOriginalRun.substring(mStart, mEnd)
+                val hasInternalUpper = (1 until origSlice.length).any { origSlice[it].isUpperCase() } &&
+                    origSlice.any { it.isLowerCase() }
+                if (!hasInternalUpper) continue
+                val canon = dictionaries.properNounCanonical[fullLower.substring(mStart, mEnd)] ?: continue
+                if (canon == origSlice) {
+                    val cutsStart = start > mStart && start < mEnd
+                    val cutsEnd = end > mStart && end < mEnd
+                    if (cutsStart || cutsEnd) return true
+                }
+            }
+        }
+        return false
     }
 
     private fun isInsideLocalJapaneseRun(fullRun: String, prevIdx: Int, nextPos: Int): Boolean {
