@@ -658,6 +658,7 @@ object UtilityConverter {
         "．" -> listOf("．", "。", ".")
         "," -> listOf(",", "、", "，")
         "." -> listOf(".", "。", "．", "…")
+        "-" -> listOf("-", "ー", "−", "―")
         else -> emptyList()
     }
 

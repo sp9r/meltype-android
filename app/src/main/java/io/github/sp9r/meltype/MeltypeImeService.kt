@@ -1553,6 +1553,7 @@ class MeltypeImeService : InputMethodService(), KeyboardActionListener {
             ch !in 'A'..'Z' &&
             !ch.isDigit() &&
             ch != '/' &&
+            (ch != '-' || englishMode) &&
             !(UtilityConverter.isBracketChar(ch) &&
                 UtilityConverter.bracketCandidates(ch.toString(), getSurroundingTextBefore())
                     .firstOrNull()?.let { it != ch.toString() } == true)

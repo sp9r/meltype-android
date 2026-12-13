@@ -2167,4 +2167,79 @@ class MeltypeEngineTest {
         assertTrue(File(dir, "sample.json.broken").isFile)
         dir.deleteRecursively()
     }
+
+    @Test
+    fun doubleDashConvertsToProlongedSoundInJapaneseModeAndPreservesEnglishAndCliFlags() {
+        val converter = AndroidMozcConverter(dictionaries)
+        fun typed(raw: String, english: Boolean = false): CompositionSession {
+            val s = CompositionSession(dictionaries, scoreEngine, converter)
+            s.englishMode = english
+            for (ch in raw) s.appendChar(ch)
+            return s
+        }
+
+        // Standalone "--" and longer dash runs in Japanese mode become ー repeats
+        val dash2 = typed("--")
+        assertEquals("ーー", dash2.snapshot.previewText)
+        assertTrue(dash2.snapshot.clauses.none { it.isEnglish })
+        assertTrue(dash2.snapshot.candidates.any { it.text == "--" })
+
+        val dash3 = typed("---")
+        assertEquals("ーーー", dash3.snapshot.previewText)
+
+        val dash4 = typed("----")
+        assertEquals("ーーーー", dash4.snapshot.previewText)
+
+        // Single "-" stays "-" in standalone / negative number contexts, with "ー" offered as candidate
+        val singleDash = typed("-")
+        assertEquals("-", singleDash.snapshot.previewText)
+        assertTrue(singleDash.snapshot.candidates.any { it.text == "ー" })
+        assertEquals("-5", typed("-5").snapshot.previewText)
+
+        // "--" inside Japanese / mixed Japanese sentences becomes ーー
+        assertEquals("あーー", typed("a--").snapshot.previewText)
+        val kyouhaDash = typed("kyouha--")
+        assertEquals("きょうはーー", kyouhaDash.snapshot.clauses.joinToString("") { it.reading })
+        assertTrue(kyouhaDash.snapshot.previewText.endsWith("ーー"))
+        assertEquals("Googleーー", typed("google--").snapshot.previewText)
+        assertEquals("meetingーー", typed("meeting--").snapshot.previewText)
+        assertEquals("YouTubeーー", typed("youtube--").snapshot.previewText)
+        assertEquals("、ーー", typed("、--").snapshot.previewText)
+        assertEquals("ーー。", typed("--。").snapshot.previewText)
+        assertEquals("123ーー", typed("123--").snapshot.previewText)
+        assertEquals("ーー今日は", typed("--kyouha").snapshot.previewText)
+
+        // English mode preserves "-" and "--" as ASCII hyphens
+        val enDash2 = typed("--", english = true)
+        assertEquals("--", enDash2.snapshot.previewText)
+        assertEquals("---", typed("---", english = true).snapshot.previewText)
+        assertEquals("Google--", typed("google--", english = true).snapshot.previewText)
+        assertEquals("hello--", typed("hello--", english = true).snapshot.previewText)
+        assertEquals("co-op", typed("co-op", english = true).snapshot.previewText)
+        assertEquals("e-mail", typed("e-mail", english = true).snapshot.previewText)
+
+        // appendText in English mode also preserves "--"
+        val enText = CompositionSession(dictionaries, scoreEngine, converter)
+        enText.englishMode = true
+        enText.appendText("--")
+        assertEquals("--", enText.snapshot.previewText)
+
+        // Hyphenated English words stay intact even in Japanese mode
+        assertEquals("co-op", typed("co-op").snapshot.previewText)
+        assertEquals("e-mail", typed("e-mail").snapshot.previewText)
+        assertEquals("T-shirt", typed("t-shirt").snapshot.previewText)
+        assertEquals("Wi-Fi", typed("wi-fi").snapshot.previewText)
+        assertEquals("ra-men", typed("ra-men", english = true).snapshot.previewText)
+        assertEquals("らーめんをたべる", RomajiDetector.analyze(scoreEngine.segment("ra-menwotaberu")[0].raw).finalizedHiragana())
+
+        // CLI flags stay ASCII "--" even in Japanese mode
+        assertEquals("--help", typed("--help").snapshot.previewText)
+        assertEquals("--flag", typed("--flag").snapshot.previewText)
+        assertEquals("--dry-run", typed("--dry-run").snapshot.previewText)
+        val cmdSegs = scoreEngine.segment("git --help")
+        assertEquals("git --help", cmdSegs.joinToString("") { it.raw })
+        val mixedCmdSegs = scoreEngine.segment("git --helpde")
+        assertTrue(mixedCmdSegs.any { it.kind == SegmentKind.LITERAL && it.raw == "--" })
+        assertEquals("git --helpで", typed("git --helpde").snapshot.previewText)
+    }
 }

@@ -2231,6 +2231,29 @@ class MainActivity : AppCompatActivity() {
             "stored=${storedImg?.id} mime=$mimePick"
         )
 
+        val jpDashSess = CompositionSession(dicts, engine, converter)
+        for (ch in "--") jpDashSess.appendChar(ch)
+        val jpDash3Sess = CompositionSession(dicts, engine, converter)
+        for (ch in "---") jpDash3Sess.appendChar(ch)
+        val jpGoogleDashSess = CompositionSession(dicts, engine, converter)
+        for (ch in "google--") jpGoogleDashSess.appendChar(ch)
+        val enDashSess = CompositionSession(dicts, engine, converter).apply { englishMode = true }
+        for (ch in "--") enDashSess.appendChar(ch)
+        val cliDashSess = CompositionSession(dicts, engine, converter)
+        for (ch in "--help") cliDashSess.appendChar(ch)
+        val coopSess = CompositionSession(dicts, engine, converter)
+        for (ch in "co-op") coopSess.appendChar(ch)
+        check(
+            "JapaneseDoubleDash",
+            jpDashSess.snapshot.previewText == "ーー" &&
+                jpDash3Sess.snapshot.previewText == "ーーー" &&
+                jpGoogleDashSess.snapshot.previewText == "Googleーー" &&
+                enDashSess.snapshot.previewText == "--" &&
+                cliDashSess.snapshot.previewText == "--help" &&
+                coopSess.snapshot.previewText == "co-op",
+            "jp2=${jpDashSess.snapshot.previewText} jp3=${jpDash3Sess.snapshot.previewText} g=${jpGoogleDashSess.snapshot.previewText} en=${enDashSess.snapshot.previewText} cli=${cliDashSess.snapshot.previewText} coop=${coopSess.snapshot.previewText}"
+        )
+
         val header = if (allPassed) "PASS\n" else "FAIL\n"
         val report = header + sb.toString()
         if (writeFile) {

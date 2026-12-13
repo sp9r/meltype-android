@@ -29,7 +29,8 @@ class ScoreEngine(
     private data class SegmentCacheKey(
         val input: String,
         val overrides: List<Pair<IntRange, SegmentKind>>,
-        val typoEnabled: Boolean
+        val typoEnabled: Boolean,
+        val englishMode: Boolean
     )
 
     private val segmentCache = object : LinkedHashMap<SegmentCacheKey, List<ScoredSegment>>(32, 0.75f, true) {
@@ -38,18 +39,20 @@ class ScoreEngine(
 
     fun segment(
         input: String,
-        overrides: Map<IntRange, SegmentKind> = emptyMap()
+        overrides: Map<IntRange, SegmentKind> = emptyMap(),
+        englishMode: Boolean = false
     ): List<ScoredSegment> {
         if (input.isEmpty()) return emptyList()
         val key = SegmentCacheKey(
             input = input,
             overrides = if (overrides.isEmpty()) emptyList() else overrides.entries.map { it.key to it.value },
-            typoEnabled = typoCorrectionEnabled()
+            typoEnabled = typoCorrectionEnabled(),
+            englishMode = englishMode
         )
         synchronized(segmentCache) {
             segmentCache[key]?.let { return it }
         }
-        val computed = segmentInternal(input, overrides)
+        val computed = segmentInternal(input, overrides, englishMode)
         synchronized(segmentCache) {
             segmentCache[key] = computed
         }
@@ -58,7 +61,8 @@ class ScoreEngine(
 
     private fun segmentInternal(
         input: String,
-        overrides: Map<IntRange, SegmentKind>
+        overrides: Map<IntRange, SegmentKind>,
+        englishMode: Boolean
     ): List<ScoredSegment> {
 
         // 1. Check whole-input English sentence heuristic when spaces exist
@@ -179,6 +183,12 @@ class ScoreEngine(
             }
 
             if (isAsciiAlpha(ch)) {
+                val hyphenEnglish = detectHyphenatedEnglishSpan(input, i, overrides)
+                if (hyphenEnglish != null) {
+                    out.add(hyphenEnglish)
+                    i = hyphenEnglish.endIndex
+                    continue
+                }
                 var end = i
                 while (end < input.length && isAsciiAlpha(input[end])) {
                     if (overrides.keys.any { it.first == end }) break
@@ -198,9 +208,11 @@ class ScoreEngine(
                         (!input[end].isLetterOrDigit() && input[end] !in charArrayOf('-', '\'', '&', '.', '/'))
                     )
                 val precededByDigit = i > 0 && input[i - 1].isDigit()
-                // A romaji run touching "-" (ー) is usually part of a katakana word ("insuto-rushita", "repo-to").
-                val touchesLongVowel = (end < input.length && input[end] == '-') ||
-                    (i >= 2 && input[i - 1] == '-' && isAsciiAlpha(input[i - 2]))
+                // A romaji run touching single "-" (ー) is usually part of a katakana word ("insuto-rushita", "repo-to").
+                // Do not let "--" pull an English word like "data--" into katakana reading.
+                val nextIsSingleDash = end < input.length && input[end] == '-' && (end + 1 >= input.length || input[end + 1] != '-')
+                val prevIsSingleDash = i >= 2 && input[i - 1] == '-' && input[i - 2] != '-' && isAsciiAlpha(input[i - 2])
+                val touchesLongVowel = !englishMode && (nextIsSingleDash || prevIsSingleDash)
                 out.addAll(
                     segmentAlphaRun(
                         run = alphaRun,
@@ -214,11 +226,35 @@ class ScoreEngine(
                 continue
             }
 
-            // Existing Hiragana/Katakana/Kanji or '-' / 'ー' continuing a Japanese segment
+            // Existing Hiragana/Katakana/Kanji, '-' continuing a Japanese segment,
+            // or "--" / "---" in Japanese mode (outside CLI flags like "--help", "--flag").
             val prevIsJpSeg = out.lastOrNull()?.let { it.kind == SegmentKind.JAPANESE && it.endIndex == i } == true
-            if (isJapaneseScript(ch) || ch == 'ー' || (ch == '-' && prevIsJpSeg)) {
-                var end = i
-                while (end < input.length && (isJapaneseScript(input[end]) || input[end] == 'ー' || input[end] == '-')) end++
+            val dashEnd = if (ch == '-') {
+                var de = i
+                while (de < input.length && input[de] == '-' && !overrides.keys.any { it.first == de }) {
+                    de++
+                }
+                de
+            } else {
+                i
+            }
+            val dashCount = dashEnd - i
+            val isJpDashRun = !englishMode && ch == '-' && (
+                prevIsJpSeg ||
+                    (dashCount >= 2 && !isCliFlagDashPrefix(input, i, dashEnd, overrides))
+                )
+            if (isJapaneseScript(ch) || ch == 'ー' || isJpDashRun) {
+                var end = if (ch == '-') dashEnd else i + 1
+                while (end < input.length && !overrides.keys.any { it.first == end }) {
+                    val nc = input[end]
+                    if (isJapaneseScript(nc) || nc == 'ー') {
+                        end++
+                    } else if (!englishMode && nc == '-') {
+                        end++
+                    } else {
+                        break
+                    }
+                }
                 val sub = input.substring(i, end)
                 val hiraSub = sub.replace('-', 'ー')
                 out.add(ScoredSegment(SegmentKind.JAPANESE, sub, i, end, hiragana = hiraSub))
@@ -271,10 +307,16 @@ class ScoreEngine(
                 continue
             }
 
-            // Other punctuation, whitespace
+            if (ch == '-') {
+                out.add(ScoredSegment(SegmentKind.LITERAL, input.substring(i, dashEnd), i, dashEnd))
+                i = dashEnd
+                continue
+            }
+
+            // Other punctuation, whitespace (stop before '-' / 'ー' so standalone "--" is evaluated cleanly)
             var end = i + 1
             while (end < input.length && !isAsciiAlpha(input[end]) && !isJapaneseScript(input[end]) &&
-                input[end] !in charArrayOf('/', '@', '$') && !input[end].isDigit() &&
+                input[end] !in charArrayOf('/', '@', '$', 'ー', '-') && !input[end].isDigit() &&
                 !UtilityConverter.isBracketChar(input[end])
             ) {
                 if (overrides.keys.any { it.first == end }) break
@@ -1503,6 +1545,151 @@ class ScoreEngine(
         return kana.length >= 5 || typoEngine.isKnownReading(kana)
     }
 
+    /**
+     * Recognizes hyphenated English words and proper nouns (e.g. "co-op", "e-mail", "t-shirt",
+     * "wi-fi", "TP-Link", "dry-run") before single-hyphen splitting turns a short prefix into kana.
+     */
+    private fun detectHyphenatedEnglishSpan(
+        input: String,
+        start: Int,
+        overrides: Map<IntRange, SegmentKind>
+    ): ScoredSegment? {
+        if (start > 0 && isAsciiAlpha(input[start - 1])) return null
+        val parts = ArrayList<IntRange>(4)
+        var p = start
+        while (p < input.length && isAsciiAlpha(input[p])) {
+            val partStart = p
+            while (p < input.length && isAsciiAlpha(input[p])) {
+                if (p > start && overrides.keys.any { it.first == p }) break
+                p++
+            }
+            if (p > partStart) {
+                parts.add(partStart until p)
+            }
+            if (p < input.length && input[p] == '-' && p + 1 < input.length && isAsciiAlpha(input[p + 1]) &&
+                !overrides.keys.any { it.first == p || it.first == p + 1 }
+            ) {
+                p++
+            } else {
+                break
+            }
+        }
+        if (parts.size < 2) return null
+
+        val fullEnd = parts.last().last + 1
+        val fullRaw = input.substring(start, fullEnd)
+        val fullLower = fullRaw.lowercase()
+        dictionaries.properNounCanonical[fullLower]?.let { canon ->
+            return ScoredSegment(SegmentKind.ENGLISH, fullRaw, start, fullEnd, canonicalEnglish = canon)
+        }
+
+        fun isNonRomajiPart(lp: String): Boolean {
+            val a = RomajiDetector.analyze(lp, strictForDetection = true)
+            val hasNonChC = lp.length >= 3 && lp.indices.any { lp[it] == 'c' && lp.getOrNull(it + 1) != 'h' }
+            return !a.isStrictValid || (a.pendingTail.isNotEmpty() && a.pendingTail != "n") || hasNonChC
+        }
+
+        val lowerParts = parts.map { input.substring(it.first, it.last + 1).lowercase() }
+        val joinedLower = lowerParts.joinToString("")
+        if (lowerParts.any { isNonRomajiPart(it) } &&
+            dictionaries.englishAllWords.contains(joinedLower) &&
+            !dictionaries.japaneseWords.contains(joinedLower)
+        ) {
+            return ScoredSegment(SegmentKind.ENGLISH, fullRaw, start, fullEnd)
+        }
+
+        // Handle trailing Japanese particle attached to a hyphenated English word (e.g. "wi-fide", "e-mailwo")
+        val lastRange = parts.last()
+        val lastLower = lowerParts.last()
+        val prefixWithHyphen = input.substring(start, lastRange.first).lowercase()
+        val prefixJoined = lowerParts.dropLast(1).joinToString("")
+        val prefixHasNonRomaji = lowerParts.dropLast(1).any { isNonRomajiPart(it) }
+        for (particle in PARTICLES) {
+            if (lastLower.length > particle.length && lastLower.endsWith(particle)) {
+                val stemLower = lastLower.dropLast(particle.length)
+                val stemEnd = lastRange.last + 1 - particle.length
+                val candCanonKey = prefixWithHyphen + stemLower
+                dictionaries.properNounCanonical[candCanonKey]?.let { canon ->
+                    return ScoredSegment(
+                        SegmentKind.ENGLISH,
+                        input.substring(start, stemEnd),
+                        start,
+                        stemEnd,
+                        canonicalEnglish = canon
+                    )
+                }
+                val candJoined = prefixJoined + stemLower
+                if ((prefixHasNonRomaji || isNonRomajiPart(stemLower)) &&
+                    dictionaries.englishAllWords.contains(candJoined) &&
+                    !dictionaries.japaneseWords.contains(candJoined)
+                ) {
+                    return ScoredSegment(
+                        SegmentKind.ENGLISH,
+                        input.substring(start, stemEnd),
+                        start,
+                        stemEnd
+                    )
+                }
+            }
+        }
+
+        if (lowerParts.any { isNonRomajiPart(it) }) {
+            val allPartsKnown = lowerParts.all { lp ->
+                dictionaries.englishAllWords.contains(lp) ||
+                    lp in dictionaries.englishBoundPrefixes ||
+                    (lp.length == 1 && lp[0] in charArrayOf('e', 't', 'x', 'u', 'v', 'c', 'a', 'i'))
+            }
+            val jpSuffixGuard = parts.size == 2 && lowerParts[1] in HYPHEN_JP_SUFFIX_GUARD
+            if (allPartsKnown && !jpSuffixGuard) {
+                return ScoredSegment(SegmentKind.ENGLISH, fullRaw, start, fullEnd)
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * Returns true when a 2-hyphen "--" at [dashStart, dashEnd) introduces a CLI flag (e.g. "--help", "--flag").
+     */
+    private fun isCliFlagDashPrefix(
+        input: String,
+        dashStart: Int,
+        dashEnd: Int,
+        overrides: Map<IntRange, SegmentKind>
+    ): Boolean {
+        if (dashEnd - dashStart != 2) return false
+        if (dashStart > 0) {
+            val prev = input[dashStart - 1]
+            val validBoundary = prev.isWhitespace() ||
+                prev in charArrayOf('(', '[', '{', '"', '\'', '`', '=', ':', ',', ';', '「', '『', '（', '【')
+            if (!validBoundary) return false
+        }
+        if (dashEnd >= input.length || !isAsciiAlpha(input[dashEnd])) return false
+        if (overrides.entries.any { it.key.first == dashEnd && it.value == SegmentKind.JAPANESE }) return false
+        if (overrides.entries.any { it.key.first == dashEnd && it.value == SegmentKind.ENGLISH }) return true
+        if (detectModelNumberSpan(input, dashEnd, overrides) > dashEnd) return true
+        if (detectHyphenatedEnglishSpan(input, dashEnd, overrides) != null) return true
+
+        var alphaEnd = dashEnd
+        while (alphaEnd < input.length && isAsciiAlpha(input[alphaEnd])) {
+            if (overrides.keys.any { it.first == alphaEnd }) break
+            alphaEnd++
+        }
+        val alphaRun = input.substring(dashEnd, alphaEnd)
+        val followedByDelimiter = alphaEnd >= input.length ||
+            input[alphaEnd].isWhitespace() ||
+            input[alphaEnd] in "。、.,!?！？" ||
+            !input[alphaEnd].isLetterOrDigit()
+        val segs = segmentAlphaRun(
+            run = alphaRun,
+            baseOffset = dashEnd,
+            endedByDelimiter = followedByDelimiter,
+            touchesLongVowel = false,
+            precededByDigit = false
+        )
+        return segs.firstOrNull()?.kind == SegmentKind.ENGLISH
+    }
+
     companion object {
         /** Brand words that are also readable romaji; still allowed as English inside a readable run. */
         private val READABLE_EMBEDDED_BRANDS = setOf(
@@ -1516,6 +1703,9 @@ class ScoreEngine(
             "html", "pdf", "json"
         )
         private val PARTICLES = listOf("kara", "made", "ha", "ga", "wo", "ni", "de", "to", "no", "mo", "wa", "he", "ya")
+        private val HYPHEN_JP_SUFFIX_GUARD = setOf(
+            "san", "kun", "chan", "sama", "kara", "made", "ha", "ga", "wo", "ni", "de", "to", "no", "mo", "wa", "he", "ya"
+        )
         private val CASE_PARTICLES = listOf("kara", "made", "ha", "ga", "wo", "ni", "de", "mo")
         private val COMMON_COLLIDING_KANA = setOf("での", "みろ", "ので", "しり", "すいか", "かれん", "まや", "かめん", "かれ", "くれ", "とり", "もり")
         private val TECH_MODEL_PREFIXES = setOf(

@@ -136,6 +136,9 @@ class CompositionSession(
      */
     var englishMode: Boolean = false
 
+    private fun segmentBuffer(raw: String = buffer.toString()): List<ScoredSegment> =
+        scoreEngine.segment(raw, overrides, englishMode = englishMode)
+
     fun appendChar(
         ch: Char,
         surroundingContext: String? = null,
@@ -253,7 +256,7 @@ class CompositionSession(
     private fun deleteOneUnitBefore(pos: Int): Int {
         if (pos <= 0) return 0
         val raw = buffer.toString()
-        val segments = scoreEngine.segment(raw, overrides)
+        val segments = segmentBuffer(raw)
         val seg = segments.firstOrNull { pos > it.startIndex && pos <= it.endIndex }
         if (seg == null || seg.kind != SegmentKind.JAPANESE) {
             replaceRaw(pos - 1, pos, "")
@@ -302,7 +305,7 @@ class CompositionSession(
                 pos++
             }
         }
-        for (seg in scoreEngine.segment(raw, overrides)) {
+        for (seg in segmentBuffer(raw)) {
             if (seg.startIndex < pos) continue
             chars(seg.startIndex)
             if (seg.kind == SegmentKind.JAPANESE) {
@@ -388,7 +391,7 @@ class CompositionSession(
         if (!focusMoved || clauses.isEmpty() || focusedClauseIdx >= clauses.lastIndex) return null
         val clause = clauses[focusedClauseIdx]
         val raw = buffer.toString()
-        val seg = scoreEngine.segment(raw, overrides).getOrNull(clause.segmentIndex) ?: return null
+        val seg = segmentBuffer(raw).getOrNull(clause.segmentIndex) ?: return null
         val end = if (seg.kind != SegmentKind.JAPANESE) {
             seg.endIndex
         } else {
@@ -643,7 +646,7 @@ class CompositionSession(
         leaveEditing()
         val idx = focusedClauseIdx.coerceIn(0, clauses.lastIndex)
         val targetSegIdx = clauses[idx].segmentIndex
-        val segs = scoreEngine.segment(buffer.toString(), overrides)
+        val segs = segmentBuffer()
         val targetSeg = segs.getOrNull(targetSegIdx) ?: return cachedSnapshot
         val range = targetSeg.startIndex until targetSeg.endIndex
         overrides.keys.filter { it.first < range.last + 1 && it.last >= range.first }.toList()
@@ -700,7 +703,7 @@ class CompositionSession(
         delta: Int,
         surroundingContext: String?
     ): CompositionSnapshot {
-        val segs = scoreEngine.segment(buffer.toString(), overrides)
+        val segs = segmentBuffer()
         val seg = segs.getOrNull(focused.segmentIndex) ?: return cachedSnapshot
         if (seg.kind != SegmentKind.ENGLISH && seg.kind != SegmentKind.LITERAL) return cachedSnapshot
         val targetLen = (seg.endIndex - seg.startIndex) + delta
@@ -712,7 +715,7 @@ class CompositionSession(
         targetLen: Int,
         surroundingContext: String?
     ): CompositionSnapshot {
-        val segs = scoreEngine.segment(buffer.toString(), overrides)
+        val segs = segmentBuffer()
         val seg = segs.getOrNull(focused.segmentIndex) ?: return cachedSnapshot
         if (seg.kind != SegmentKind.ENGLISH && seg.kind != SegmentKind.LITERAL) return cachedSnapshot
         val start = seg.startIndex
@@ -774,7 +777,7 @@ class CompositionSession(
         if (focused.isEnglish || !isResizableJapaneseReading(focused.reading)) return null
         val nextClause = clauses.getOrNull(focusedClauseIdx + 1) ?: return null
         if (!nextClause.isEnglish || nextClause.segmentIndex != focused.segmentIndex + 1) return null
-        val segs = scoreEngine.segment(buffer.toString(), overrides)
+        val segs = segmentBuffer()
         val a = segs.getOrNull(focused.segmentIndex) ?: return null
         val b = segs.getOrNull(focused.segmentIndex + 1) ?: return null
         if (a.kind != SegmentKind.JAPANESE || a.endIndex != b.startIndex) return null
@@ -879,7 +882,7 @@ class CompositionSession(
         val nextSegIdx = segIdx + 1
         val nextHasJp = clauses.any { it.segmentIndex == nextSegIdx && !it.isEnglish && isResizableJapaneseReading(it.reading) }
         if (!nextHasJp) return false
-        val segs = scoreEngine.segment(buffer.toString(), overrides)
+        val segs = segmentBuffer()
         val segA = segs.getOrNull(segIdx) ?: return false
         val segB = segs.getOrNull(nextSegIdx) ?: return false
         if (segA.kind != SegmentKind.JAPANESE || segB.kind != SegmentKind.JAPANESE || segA.endIndex != segB.startIndex) {
@@ -953,7 +956,7 @@ class CompositionSession(
         leaveEditing()
         val snap = applyCorrection(item, surroundingContext)
         val anchor = if (item.keepLiteralStart >= 0) item.keepLiteralStart else item.replaceStart
-        val segs = scoreEngine.segment(buffer.toString(), overrides)
+        val segs = segmentBuffer()
         val segIdx = segs.indexOfFirst { anchor >= it.startIndex && anchor < it.endIndex }
         val idx = snap.clauses.indexOfLast { it.segmentIndex == segIdx }
         if (idx < 0) return snap
@@ -1150,7 +1153,7 @@ class CompositionSession(
         }
 
         val cutClause = clauses[cutIdx]
-        val segs = scoreEngine.segment(buffer.toString(), overrides)
+        val segs = segmentBuffer()
         val targetSeg = segs.getOrNull(cutClause.segmentIndex)
         if (targetSeg == null) {
             clearAll()
@@ -1227,7 +1230,7 @@ class CompositionSession(
             return cachedSnapshot
         }
 
-        val segments = scoreEngine.segment(raw, overrides)
+        val segments = segmentBuffer(raw)
         val displayClauses = ArrayList<DisplayClause>()
         val segContextBuf = StringBuilder(surroundingContext ?: "")
         segmentCorrections.clear()
@@ -1516,13 +1519,20 @@ class CompositionSession(
                             // Optional neural rerank: limit to active tail or focused clauses so long sentences don't dispatch dozens of clauses per keystroke.
                             val isLastSeg = (segIdx == segments.lastIndex)
                             val approxClauseIdx = displayClauses.size
-                            val allowZenzForClause = (isLastSeg && cIdx >= (clauses.size - 2).coerceAtLeast(0)) ||
-                                (keepFocus && approxClauseIdx in (focusedClauseIdx - 1)..(focusedClauseIdx + 1)) ||
-                                (segments.size == 1 && clauses.size <= 3)
+                            val isPureLongVowel = c.reading.isNotEmpty() && c.reading.all { it == 'ー' }
+                            val allowZenzForClause = !isPureLongVowel && (
+                                (isLastSeg && cIdx >= (clauses.size - 2).coerceAtLeast(0)) ||
+                                    (keepFocus && approxClauseIdx in (focusedClauseIdx - 1)..(focusedClauseIdx + 1)) ||
+                                    (segments.size == 1 && clauses.size <= 3)
+                                )
                             val zenzBest = if (zenz != null && allowZenzForClause && !isExactMisspelling && !isLockedPrefixClause &&
                                 !converter.isPinned(c.reading, c.text)
                             ) zenz.lookup(zenzLeft.toString().ifEmpty { null }, c.reading, c.text, rawCands) else null
-                            val preferredText = if (isExactMisspelling) misspellingCands.first() else (zenzBest ?: c.text)
+                            val preferredText = when {
+                                isExactMisspelling -> misspellingCands.first()
+                                isPureLongVowel -> c.reading
+                                else -> zenzBest ?: c.text
+                            }
                             val typoList = if (cIdx == 0) didyouMeanForWholeSeg.toList() else emptyList()
                             val rawFbList = if (cIdx == 0 && rawTypoFallback != null) listOf(rawTypoFallback) else emptyList()
 
